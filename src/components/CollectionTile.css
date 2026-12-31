@@ -1,0 +1,57 @@
+.collection-tile {
+  position: relative;
+  display: block;
+  text-decoration: none;
+  color: var(--color-ink);
+  transition: transform 200ms var(--ease-sketch);
+}
+
+.collection-tile:hover {
+  transform: translateY(-3px);
+}
+
+.collection-tile__tape {
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-1.5deg);
+}
+
+.collection-tile__frame {
+  position: relative;
+  padding: 6px;
+  background-color: var(--color-paper-raised);
+  border: 1.2px solid rgba(185, 154, 118, 0.65);
+  border-radius: 10px;
+  box-shadow: 0 4px 12px rgba(41, 23, 15, 0.12);
+  overflow: hidden;
+}
+
+.collection-tile__img {
+  width: 100%;
+  aspect-ratio: 472 / 228;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.collection-tile__ribbon {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: min(260px, 84%);
+  margin: -18px auto 6px;
+  padding: 4px 16px;
+  background-color: var(--color-paper-raised);
+  border: 1.2px solid rgba(185, 154, 118, 0.72);
+  border-radius: 999px;
+  box-shadow: 0 2px 5px rgba(41, 23, 15, 0.08);
+  font-style: italic;
+  font-weight: 700;
+  font-size: clamp(1.12rem, 1.5vw, 1.45rem);
+}
+
+.collection-tile__swirl {
+  color: var(--color-ochre);
+  font-weight: 700;
+}

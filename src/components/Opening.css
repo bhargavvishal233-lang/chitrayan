@@ -1,0 +1,17 @@
+.opening{position:fixed;inset:0;z-index:1500;display:grid;place-items:center;background:url(/paper-grain.svg),radial-gradient(ellipse at 50% 44%,#fffdf3 10%,#fff3dc 65%,#eed5af);animation:curtain .34s 1.93s ease-in both}
+.opening::before{content:"";position:absolute;inset:14px;border:4px double #b07b4244;pointer-events:none}
+.opening::after{content:"";position:absolute;bottom:0;width:100%;height:23%;background:url(/art/horizon-landscape.webp) bottom center/cover;mask-image:linear-gradient(transparent,#000);opacity:.6;mix-blend-mode:multiply;pointer-events:none}
+.dawn{display:grid;justify-items:center;position:relative;margin-bottom:6vh}
+.dawn svg{width:clamp(120px,20vw,195px);height:auto}
+.dawn path{stroke-dasharray:230;animation:trace .85s ease-out both;stroke-width:1.15}
+.dawn .chitrayan-logo__rays{stroke:#cf721a;stroke-width:1.7;animation:ink .5s .55s both;transform-origin:50% 45%}
+.dawn strong{font:italic 700 clamp(48px,9vw,90px)/1.22 var(--font-latin);letter-spacing:-.045em;animation:ink .55s .55s both}
+.dawn span{font:600 clamp(24px,4vw,36px) var(--font-hindi-display);color:#973d16;display:flex;align-items:center;gap:16px;animation:ink .48s .9s both}
+.dawn span:before,.dawn span:after{content:"";height:1px;width:55px;background:#d78936}
+.opening button,.replay-intro{background:transparent;border:0;font:italic 600 16px var(--font-latin);color:#692b10;cursor:pointer;min-height:44px}
+.opening button{position:absolute;right:32px;top:24px}
+.replay-intro{display:block;margin:0 auto 8px}
+@keyframes curtain{to{opacity:0;visibility:hidden}}
+@keyframes trace{from{stroke-dashoffset:230}to{stroke-dashoffset:0}}
+@keyframes ink{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.opening,.dawn *{animation:none!important}}

@@ -1,0 +1,56 @@
+.sketch-toast-region {
+  position: fixed;
+  bottom: calc(114px + env(safe-area-inset-bottom, 0px));
+  right: 14px;
+  z-index: 80;
+  pointer-events: none;
+  max-width: calc(100vw - 28px);
+}
+
+@media (min-width: 820px) {
+  .sketch-toast-region {
+    bottom: 58px;
+    right: 18px;
+  }
+}
+
+.sketch-toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  background-color: var(--color-espresso);
+  color: var(--color-paper-raised);
+  padding: 10px 14px 10px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--color-ochre);
+  box-shadow: 0 8px 22px rgba(41, 23, 15, 0.25);
+  font-size: 0.96rem;
+}
+
+.sketch-toast__action {
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--color-ochre);
+  background-color: var(--color-ochre);
+  color: var(--color-ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sketch-toast__action:hover {
+  filter: brightness(1.06);
+}
+
+.sketch-toast__close {
+  min-width: 36px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  color: var(--color-paper);
+  cursor: pointer;
+}

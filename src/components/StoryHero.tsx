@@ -1,0 +1,103 @@
+import React from 'react';
+import { Link } from 'react-router-dom';
+import type { BookItem } from '../data/books';
+import { formatInrFromPaise } from '../utils/currency';
+import { useStore } from '../state/storeContext';
+import { InkButton } from './InkButton';
+import { SaffronSwash } from './SketchIcons';
+import './StoryHero.css';
+
+interface StoryHeroProps {
+  book: BookItem;
+}
+
+export const StoryHero: React.FC<StoryHeroProps> = ({ book }) => {
+  const { isBookOwned, getReadingProgress } = useStore();
+  const owned = isBookOwned(book.slug);
+  const progress = getReadingProgress(book.slug);
+  const priceLabel = book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : '';
+
+  return (
+    <section className="story-hero" aria-labelledby="hero-story-title">
+      <div className="container-sketch story-hero__grid">
+        <div className="story-hero__art-col">
+          <picture>
+            <source
+              media="(max-width: 899px)"
+              srcSet={book.heroMobileImage ?? book.heroImage}
+            />
+            <img
+              src={book.heroImage}
+              alt="Elder Jamvant sitting on coastal rocks gently reminding a crowned young Hanuman of his forgotten strength"
+              className="story-hero__img"
+              width={952}
+              height={678}
+              fetchPriority="high"
+            />
+          </picture>
+        </div>
+
+        <div className="story-hero__copy-col">
+          <img
+            src="/art/motif-child-hanuman-sun.webp"
+            alt=""
+            aria-hidden="true"
+            className="story-hero__sun-motif"
+            width={390}
+            height={185}
+          />
+
+          <div className="story-hero__titles">
+            <p className="edition-kicker">{book.collection} · Illustrated in Hindi</p>
+            <h1 id="hero-story-title" lang="hi" className="story-hero__title hindi-display">
+              {book.hindiTitle ?? book.title}
+            </h1>
+            <div className="story-hero__swash" aria-hidden="true">
+              <SaffronSwash variant="wide" />
+            </div>
+            <p className="story-hero__subtitle">{book.title}</p>
+            <Link className="edition-details" to={`/books/${book.slug}`}>
+              About the book →
+            </Link>
+          </div>
+
+          <div className="story-hero__actions">
+            {owned ? (
+              <InkButton
+                to={`/read/${book.slug}?page=${progress.lastPage}`}
+                variant="primary"
+                size="lg"
+              >
+                {progress.lastPage > 1 ? 'Resume reading' : 'Start reading'}
+              </InkButton>
+            ) : (
+              <InkButton
+                to={`/checkout/${book.slug}`}
+                variant="primary"
+                size="lg"
+              >
+                Buy eBook {priceLabel}
+              </InkButton>
+            )}
+            <InkButton
+              to={`/books/${book.slug}/preview?page=1`}
+              variant="outline"
+              size="lg"
+            >
+              Free Preview
+            </InkButton>
+          </div>
+
+          <img
+            src="/art/motif-mountains-sketch.webp"
+            alt=""
+            aria-hidden="true"
+            className="story-hero__mountains"
+            width={530}
+            height={125}
+          />
+        </div>
+      </div>
+    </section>
+  );
+};

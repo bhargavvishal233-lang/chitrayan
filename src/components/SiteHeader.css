@@ -1,0 +1,261 @@
+.site-header {
+  position: relative;
+  z-index: 20;
+  background-color: transparent;
+  overflow-x: clip;
+}
+
+.site-header__inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 70px;
+  gap: 16px;
+}
+
+.site-header__corner-tl {
+  position: absolute;
+  top: 0;
+  left: -8px;
+  width: 96px;
+  height: 78px;
+  opacity: 0.78;
+}
+
+.site-header__brand {
+  position: relative;
+  z-index: 2;
+  padding-left: 34px;
+}
+
+.site-header__nav {
+  display: none;
+  align-items: center;
+  gap: clamp(22px, 3vw, 44px);
+}
+
+.site-header__link {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 6px 4px;
+  font-family: var(--font-latin);
+  font-size: clamp(1.02rem, 1.18vw, 1.24rem);
+  font-weight: 500;
+  text-decoration: none;
+  color: var(--color-ink);
+  transition: color 150ms ease;
+}
+
+.site-header__link:hover {
+  color: var(--color-espresso);
+}
+
+.site-header__link.is-active {
+  font-style: italic;
+  font-weight: 700;
+}
+
+.site-header__underline {
+  position: absolute;
+  bottom: 2px;
+  left: -6px;
+  right: -6px;
+  height: 11px;
+  opacity: 0;
+  transform: scaleX(0.35);
+  transform-origin: left center;
+  transition:
+    opacity 180ms var(--ease-sketch),
+    transform 180ms var(--ease-sketch);
+  pointer-events: none;
+}
+
+.site-header__underline.is-visible {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+.site-header__underline svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.site-header__mobile-lead,
+.site-header__mobile-trail {
+  display: flex;
+  align-items: center;
+  position: relative;
+  z-index: 2;
+}
+
+.site-header__spacer {
+  width: 44px;
+  height: 44px;
+}
+
+.site-header__icon-btn,
+.site-header__back-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink);
+  border-radius: 10px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.site-header__icon-btn:hover,
+.site-header__back-icon:hover {
+  background-color: rgba(185, 154, 118, 0.16);
+}
+
+.site-header__back-pill {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 18px;
+  border: 1.4px solid var(--color-espresso);
+  border-radius: 999px;
+  background-color: var(--color-paper-raised);
+  text-decoration: none;
+  font-size: 0.98rem;
+  font-weight: 500;
+}
+
+.site-header__back-pill:hover {
+  background-color: var(--color-paper-warm);
+}
+
+.site-header__mobile-back-row {
+  display: flex;
+  align-items: center;
+}
+
+.site-header--checkout .site-header__inner {
+  justify-content: space-between;
+}
+
+.site-header__drawer {
+  position: relative;
+  z-index: 30;
+  background-color: var(--color-paper-raised);
+  border-top: 1px solid var(--color-line-soft);
+  border-bottom: 1.5px solid var(--color-line);
+  padding: 12px var(--gutter) 18px;
+  box-shadow: 0 8px 18px rgba(41, 23, 15, 0.12);
+}
+
+.site-header__drawer-links {
+  display: grid;
+  gap: 6px;
+}
+
+.site-header__drawer-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  text-decoration: none;
+  font-size: 1.08rem;
+  font-weight: 500;
+}
+
+.site-header__drawer-link.is-active {
+  background-color: rgba(213, 135, 40, 0.18);
+  font-weight: 700;
+  font-style: italic;
+}
+
+.site-header__drawer-secondary {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-line-soft);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.site-header__drawer-secondary a {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-muted);
+  text-decoration: none;
+  font-size: 0.96rem;
+}
+
+.site-header__baseline {
+  width: 100%;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--color-line) 8%,
+    var(--color-line) 92%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+@media (min-width: 820px) {
+  .site-header__inner {
+    min-height: 82px;
+  }
+
+  .site-header__brand {
+    padding-left: 58px;
+  }
+
+  .site-header__mobile-lead,
+  .site-header__mobile-trail,
+  .site-header__mobile-back-row {
+    display: none;
+  }
+
+  .site-header__nav {
+    display: flex;
+  }
+
+  .site-header__back-pill {
+    display: inline-flex;
+  }
+
+  .site-header--checkout .chitrayan-logo {
+    padding-left: 58px;
+  }
+}
+
+@media (max-width: 819px) {
+  .site-header__corner-tl {
+    left: auto;
+    right: 0;
+    transform: scaleX(-1);
+    width: 72px;
+    height: 58px;
+  }
+
+  .site-header--checkout .site-header__corner-tl,
+  .site-header--detail .site-header__corner-tl {
+    display: none;
+  }
+
+  .site-header__brand {
+    padding-left: 0;
+  }
+
+  .site-header__inner {
+    min-height: 60px;
+  }
+}

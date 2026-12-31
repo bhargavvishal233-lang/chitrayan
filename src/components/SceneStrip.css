@@ -1,0 +1,120 @@
+.scene-strip {
+  position: relative;
+  background-color: rgba(235, 212, 180, 0.24);
+  padding-bottom: 26px;
+}
+
+.scene-strip__inner {
+  padding-top: 14px;
+}
+
+.scene-strip__row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: center;
+}
+
+.scene-strip__hinge {
+  display: none;
+}
+
+.scene-strip__thumb {
+  position: relative;
+  display: block;
+  padding: 5px;
+  border: 1.2px solid rgba(185, 154, 118, 0.78);
+  border-radius: 6px;
+  background-color: var(--color-paper-raised);
+  box-shadow: 0 3px 8px rgba(41, 23, 15, 0.13);
+  cursor: pointer;
+  transition: transform 180ms var(--ease-sketch), box-shadow 180ms var(--ease-sketch);
+}
+
+.scene-strip__thumb:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-book);
+}
+
+.scene-strip__tape {
+  top: -11px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-1.5deg);
+  width: 56px;
+  height: 18px;
+}
+
+.scene-strip__frame {
+  display: block;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.scene-strip__img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 764 / 508;
+  object-fit: contain;
+}
+
+@media (min-width: 900px) {
+  .scene-strip__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .scene-strip__thumb {
+    flex: 1 1 0;
+  }
+
+  .scene-strip__hinge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-inline: -4px;
+    z-index: 3;
+  }
+}
+
+.scene-viewer__media {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1.4px solid var(--color-line);
+  background-color: var(--color-paper);
+}
+
+.scene-viewer__img {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+}
+
+.scene-viewer__hindi {
+  margin: 14px 0 4px;
+  font-size: 1.26rem;
+  color: var(--color-ink);
+  text-align: center;
+}
+
+.scene-viewer__english {
+  margin: 0 0 18px;
+  color: var(--color-muted);
+  text-align: center;
+  font-style: italic;
+}
+
+.scene-viewer__controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.scene-viewer__counter {
+  font-weight: 700;
+  color: var(--color-ink);
+}

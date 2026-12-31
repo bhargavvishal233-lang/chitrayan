@@ -1,0 +1,56 @@
+.sketch-dialog__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background-color: rgba(41, 23, 15, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.sketch-dialog__panel {
+  width: 100%;
+  max-height: 90dvh;
+  overflow-y: auto;
+  background-color: var(--color-paper-raised);
+  border: 1.5px solid var(--color-line);
+  border-radius: 14px;
+  box-shadow: 0 18px 40px rgba(41, 23, 15, 0.28);
+  padding: 18px 20px 22px;
+}
+
+.sketch-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+
+.sketch-dialog__title {
+  margin: 0;
+  font-size: 1.32rem;
+  font-style: italic;
+}
+
+.sketch-dialog__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--color-line);
+  background: var(--color-paper);
+  cursor: pointer;
+}
+
+.sketch-dialog__close:hover {
+  background: var(--color-paper-warm);
+}
+
+.sketch-dialog__body {
+  margin-top: 14px;
+}

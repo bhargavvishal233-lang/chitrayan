@@ -1,0 +1,46 @@
+.wishlist-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--color-ink);
+  font-family: var(--font-latin);
+  font-size: 0.98rem;
+  border-radius: 999px;
+  padding: 6px;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.wishlist-toggle--icon {
+  background-color: rgba(255, 248, 237, 0.72);
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+.wishlist-toggle--icon:hover {
+  background-color: rgba(255, 248, 237, 0.95);
+  border-color: rgba(185, 154, 118, 0.55);
+  transform: scale(1.06);
+}
+
+.wishlist-toggle--inline {
+  border-radius: 8px;
+  padding: 8px 10px 8px 4px;
+}
+
+.wishlist-toggle--inline:hover {
+  background-color: rgba(185, 154, 118, 0.15);
+}
+
+.wishlist-toggle.is-saved {
+  color: var(--color-espresso);
+}
+
+.wishlist-toggle.is-flicking .wishlist-toggle__icon {
+  animation: inkFlick 280ms var(--ease-sketch);
+}

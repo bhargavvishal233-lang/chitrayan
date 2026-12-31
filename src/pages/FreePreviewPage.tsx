@@ -1,0 +1,298 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { getBookBySlug } from '../data/books';
+import { SAMUDRA_SAMPLE_PAGES } from '../data/samplePages';
+import { formatInrFromPaise } from '../utils/currency';
+import { useStore } from '../state/storeContext';
+import { SiteHeader } from '../components/SiteHeader';
+import { Tape } from '../components/PaperSurface';
+import { InkButton } from '../components/InkButton';
+import { EmptyState } from '../components/EmptyState';
+import { Footer } from '../components/Footer';
+import {
+  BotanicalCorner,
+  IconArrowLeft,
+  IconArrowRight,
+  LotusDivider,
+  SaffronSwash,
+} from '../components/SketchIcons';
+import { usePageMeta } from '../utils/usePageMeta';
+import './FreePreviewPage.css';
+
+export const FreePreviewPage: React.FC = () => {
+  const { slug } = useParams<{ slug: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const book = getBookBySlug(slug);
+  const { isBookOwned, getReadingProgress } = useStore();
+  const touchStartX = useRef<number | null>(null);
+  const [largeText, setLargeText] = useState(false);
+
+  const samplePages =
+    book?.slug === 'samudra-ke-us-paar' ? SAMUDRA_SAMPLE_PAGES : [];
+  const maxSamplePage = samplePages.length || 1;
+
+  const rawPageParam = Number(searchParams.get('page') ?? '1');
+  const requestedOutOfRange =
+    Number.isFinite(rawPageParam) &&
+    (rawPageParam > maxSamplePage || rawPageParam < 1);
+  const currentPage = Number.isFinite(rawPageParam)
+    ? Math.max(1, Math.min(maxSamplePage, Math.floor(rawPageParam)))
+    : 1;
+  const [outOfRangeNotice, setOutOfRangeNotice] = useState(requestedOutOfRange);
+
+  usePageMeta({
+    title: book
+      ? `Free Preview (${currentPage}/${maxSamplePage}) · ${book.title} — Chitrayan`
+      : 'Preview unavailable — Chitrayan',
+    description: book
+      ? `Read free sample pages 1–${maxSamplePage} of ${book.title}.`
+      : 'Free storybook preview unavailable.',
+  });
+
+  useEffect(() => {
+    if (requestedOutOfRange) {
+      setOutOfRangeNotice(true);
+    }
+    if (book && book.availability === 'available' && Number(searchParams.get('page')) !== currentPage) {
+      setSearchParams({ page: String(currentPage) }, { replace: true });
+    }
+  }, [book, currentPage, requestedOutOfRange, searchParams, setSearchParams]);
+
+  const goToPage = useCallback(
+    (nextPage: number) => {
+      const clamped = Math.max(1, Math.min(maxSamplePage, nextPage));
+      setOutOfRangeNotice(false);
+      setSearchParams({ page: String(clamped) }, { replace: false });
+    },
+    [maxSamplePage, setSearchParams],
+  );
+
+  useEffect(() => {
+    if (!book || book.availability !== 'available') return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft' && currentPage > 1) {
+        e.preventDefault();
+        goToPage(currentPage - 1);
+      } else if (e.key === 'ArrowRight' && currentPage < maxSamplePage) {
+        e.preventDefault();
+        goToPage(currentPage + 1);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [book, currentPage, maxSamplePage, goToPage]);
+
+  if (!book || book.availability !== 'available' || samplePages.length === 0) {
+    return (
+      <div className="preview-page">
+        <SiteHeader />
+        <main id="main-content" className="app-main app-main--with-mobile-nav container-sketch">
+          <EmptyState
+            variant="search"
+            title="Free preview unavailable"
+            description={
+              book
+                ? `"${book.title}" is a forthcoming title and does not have sample pages yet.`
+                : 'That story could not be found in our catalogue.'
+            }
+            actionLabel={book ? 'Back to book' : 'Explore books'}
+            actionTo={book ? `/books/${book.slug}` : '/explore'}
+          />
+          <Footer />
+        </main>
+      </div>
+    );
+  }
+
+  const pageData = samplePages[currentPage - 1];
+  const isLastSample = currentPage === maxSamplePage;
+  const owned = isBookOwned(book.slug);
+  const progress = getReadingProgress(book.slug);
+  const priceLabel =
+    book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : '';
+
+  return (
+    <div className="preview-page">
+      <SiteHeader />
+
+      <main
+        id="main-content"
+        className="app-main app-main--with-mobile-nav"
+        onTouchStart={(e) => {
+          touchStartX.current = e.changedTouches[0]?.clientX ?? null;
+        }}
+        onTouchEnd={(e) => {
+          if (touchStartX.current === null) return;
+          const deltaX = (e.changedTouches[0]?.clientX ?? 0) - touchStartX.current;
+          touchStartX.current = null;
+          if (deltaX > 55 && currentPage > 1) {
+            goToPage(currentPage - 1);
+          } else if (deltaX < -55 && currentPage < maxSamplePage) {
+            goToPage(currentPage + 1);
+          }
+        }}
+      >
+        <div className="container-sketch preview-wrap">
+          {outOfRangeNotice && (
+            <div className="preview-limit-banner" role="status">
+              Free preview includes sample pages 1–{maxSamplePage} only. Purchase the eBook to continue beyond page {maxSamplePage}.
+            </div>
+          )}
+
+          <div className="preview-grid">
+            {/* Left column: Taped illustration + sample navigation */}
+            <div className="preview-art-col">
+              <div className="preview-art-card">
+                <Tape angle="flat" className="preview-art-card__tape" />
+                <img
+                  src={pageData.image}
+                  alt={pageData.alt}
+                  className="preview-art-card__img"
+                />
+              </div>
+
+              {isLastSample && (
+                <p
+                  lang="hi"
+                  className={`preview-art-caption hindi-reading ${largeText ? 'enlarged' : ''}`}
+                >
+                  {pageData.hindiText}
+                </p>
+              )}
+
+              <div className="preview-pager" role="navigation" aria-label="Preview page navigation">
+                <span className="preview-pager__rule" aria-hidden="true" />
+                <InkButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage <= 1}
+                  onClick={() => goToPage(currentPage - 1)}
+                  iconLeft={<IconArrowLeft size={16} />}
+                >
+                  Previous
+                </InkButton>
+
+                <span className="preview-pager__count" aria-live="polite">
+                  {currentPage} / {maxSamplePage}
+                </span>
+
+                {!isLastSample && (
+                  <InkButton
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => goToPage(currentPage + 1)}
+                    iconRight={<IconArrowRight size={16} />}
+                  >
+                    Next
+                  </InkButton>
+                )}
+                <span className="preview-pager__rule" aria-hidden="true" />
+              </div>
+            </div>
+
+            {/* Right column: Sample reading page OR Board 05 brass lock panel on page 3 */}
+            <div className="preview-side-col">
+              <BotanicalCorner className="preview-side-col__corner" flipX />
+              <div className="preview-side-col__head">
+                <h1 className="preview-side-col__heading">Free preview</h1>
+                <div className="preview-side-col__swash" aria-hidden="true">
+                  <SaffronSwash variant="short" />
+                </div>
+                <p className="preview-side-col__book-name">{book.title}</p>
+              </div>
+
+              <div className="preview-tools">
+                <progress
+                  value={currentPage}
+                  max={maxSamplePage}
+                  aria-label={`Free preview progress: page ${currentPage} of ${maxSamplePage}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setLargeText((v) => !v)}
+                  aria-pressed={largeText}
+                >
+                  {largeText ? 'Default text' : 'Aa + Larger text'}
+                </button>
+              </div>
+
+              {isLastSample ? (
+                <div className="preview-lock-panel">
+                  <img
+                    src="/art/motif-brass-lock.webp"
+                    alt="Gilded brass lotus padlock"
+                    className="preview-lock-panel__img"
+                  />
+                  <h2 className="preview-lock-panel__title">Continue the story</h2>
+                  <LotusDivider className="preview-lock-panel__divider" />
+                  <p className="preview-lock-panel__read-count">
+                    {maxSamplePage} of {book.totalPages} pages read
+                  </p>
+
+                  <div className="preview-lock-panel__actions">
+                    {owned ? (
+                      <InkButton
+                        to={`/read/${book.slug}?page=${progress.lastPage}`}
+                        variant="primary"
+                        size="lg"
+                        fullWidth
+                      >
+                        Open in Reader
+                      </InkButton>
+                    ) : (
+                      <InkButton
+                        to={`/checkout/${book.slug}`}
+                        variant="primary"
+                        size="lg"
+                        fullWidth
+                      >
+                        Buy eBook {priceLabel}
+                      </InkButton>
+                    )}
+                    <InkButton
+                      to={`/books/${book.slug}`}
+                      variant="outline"
+                      size="md"
+                      fullWidth
+                    >
+                      Back to book
+                    </InkButton>
+                  </div>
+                  <span className="preview-demo-pill">Demo sample preview</span>
+                </div>
+              ) : (
+                <article
+                  className={`preview-story-box ${largeText ? 'enlarged' : ''}`}
+                >
+                  <h2 lang="hi" className="preview-story-box__hi-title hindi-display">
+                    {pageData.hindiTitle}
+                  </h2>
+                  <div className="preview-story-box__swash" aria-hidden="true">
+                    <SaffronSwash variant="short" />
+                  </div>
+                  <p lang="hi" className="preview-story-box__hi-body hindi-reading">
+                    {pageData.hindiText}
+                  </p>
+                  <div className="preview-story-box__footer">
+                    <InkButton
+                      to={`/books/${book.slug}`}
+                      variant="ghost"
+                      size="sm"
+                      iconLeft={<IconArrowLeft size={16} />}
+                    >
+                      Back to book
+                    </InkButton>
+                  </div>
+                </article>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <Footer />
+      </main>
+    </div>
+  );
+};

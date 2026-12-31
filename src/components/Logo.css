@@ -1,0 +1,40 @@
+.chitrayan-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--color-ink);
+  min-height: 44px;
+  padding-block: 4px;
+}
+
+.chitrayan-logo__mark {
+  width: 54px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.chitrayan-logo--compact .chitrayan-logo__mark {
+  width: 42px;
+  height: 28px;
+}
+
+.chitrayan-logo__mark--animate .chitrayan-logo__stroke,
+.chitrayan-logo__mark--animate .chitrayan-logo__rays {
+  stroke-dasharray: 240;
+  stroke-dashoffset: 0;
+  animation: drawStrokeOnce 560ms var(--ease-sketch) both;
+}
+
+.chitrayan-logo__wordmark {
+  font-family: var(--font-latin);
+  font-style: italic;
+  font-weight: 700;
+  font-size: clamp(1.42rem, 2.2vw, 2rem);
+  line-height: 1.05;
+  color: var(--color-ink);
+}
+
+.chitrayan-logo--compact .chitrayan-logo__wordmark {
+  font-size: 1.32rem;
+}

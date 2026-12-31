@@ -1,0 +1,233 @@
+.home-collections {
+  position: relative;
+  padding-top: clamp(28px, 4vw, 48px);
+  padding-bottom: 16px;
+}
+
+.home-collections__corner {
+  display: none;
+}
+
+@media (min-width: 820px) {
+  .home-collections__corner {
+    display: block;
+    position: absolute;
+    top: 10px;
+    width: 96px;
+    height: 78px;
+    opacity: 0.72;
+  }
+
+  .home-collections__corner--tl {
+    left: var(--gutter);
+  }
+
+  .home-collections__corner--tr {
+    right: var(--gutter);
+  }
+}
+
+.home-section-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.home-section-head__title {
+  margin: 0;
+  font-style: italic;
+  font-weight: 700;
+  font-size: var(--text-section);
+  line-height: 1.15;
+  color: var(--color-ink);
+}
+
+.home-section-head__swash {
+  width: clamp(160px, 24vw, 240px);
+  margin-top: 2px;
+}
+
+.home-collections__grid {
+  margin-top: 24px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 24px;
+}
+
+@media (min-width: 720px) {
+  .home-collections__grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(18px, 2.4vw, 32px);
+  }
+}
+
+.home-how {
+  padding-top: clamp(26px, 4vw, 44px);
+  padding-bottom: 14px;
+}
+
+.home-how__rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.home-how__rule {
+  display: none;
+  flex: 1;
+  max-width: 210px;
+  height: 1px;
+  background-color: var(--color-line);
+}
+
+.home-how__sprig {
+  display: none;
+  width: 58px;
+  height: 44px;
+  opacity: 0.72;
+}
+
+@media (min-width: 720px) {
+  .home-how__rule,
+  .home-how__sprig {
+    display: block;
+  }
+}
+
+.home-how__grid {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+  align-items: center;
+}
+
+.home-how__divider {
+  display: none;
+}
+
+.home-how__step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.home-how__img {
+  height: 136px;
+  width: auto;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  mask-image: radial-gradient(ellipse at center, #000 58%, transparent 96%);
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 58%, transparent 96%);
+}
+
+.home-how__pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 28px;
+  border-radius: 999px;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(235, 200, 138, 0.72) 0%,
+    rgba(235, 200, 138, 0.36) 72%,
+    transparent 100%
+  );
+  font-style: italic;
+  font-weight: 700;
+  font-size: clamp(1.15rem, 1.5vw, 1.38rem);
+}
+
+@media (min-width: 720px) {
+  .home-how__grid {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    gap: 16px;
+  }
+
+  .home-how__step {
+    flex: 1;
+  }
+
+  .home-how__divider {
+    display: block;
+    width: 1px;
+    height: 112px;
+    background-color: var(--color-line-soft);
+  }
+}
+
+.home-continue {
+  padding-top: 6px;
+  padding-bottom: 18px;
+}
+
+.home-continue__card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px 16px;
+  align-items: center;
+  padding: clamp(14px, 2.2vw, 20px) clamp(16px, 2.6vw, 24px);
+}
+
+.home-continue__cover {
+  width: 92px;
+  flex-shrink: 0;
+}
+
+.home-continue__meta {
+  min-width: 0;
+}
+
+.home-continue__kicker {
+  margin: 0 0 4px;
+}
+
+.home-continue__title {
+  margin: 0;
+  font-size: clamp(1.12rem, 2vw, 1.4rem);
+  color: var(--color-ink);
+  line-height: 1.3;
+}
+
+.home-continue__progress-row {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.92rem;
+  color: var(--color-muted);
+}
+
+.home-continue__meter {
+  margin-top: 8px;
+  display: block;
+  width: 100%;
+  max-width: 340px;
+  height: 7px;
+  accent-color: var(--accent);
+}
+
+.home-continue__actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+@media (min-width: 720px) {
+  .home-continue__card {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .home-continue__actions {
+    grid-column: auto;
+    justify-content: flex-end;
+  }
+}

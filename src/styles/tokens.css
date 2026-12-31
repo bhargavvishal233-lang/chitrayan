@@ -1,0 +1,50 @@
+:root {
+  /* Palette — Ancient Sketchbook */
+  --color-paper: #FFF3E2;
+  --color-paper-raised: #FFF8ED;
+  --color-paper-warm: #F8E8D0;
+  --color-paper-edge: #EBD4B4;
+  --color-ink: #29170F;
+  --color-espresso: #49240F;
+  --color-espresso-hover: #3B1C0A;
+  --color-muted: #69503C;
+  --color-ochre: #D58728;
+  --color-ochre-soft: rgba(213, 135, 40, 0.24);
+  --color-vermilion: #BA492D;
+  --color-sea-blue: #819CAF;
+  --color-line: #B99A76;
+  --color-line-soft: rgba(185, 154, 118, 0.45);
+  --color-success: #4F6E2A;
+  --color-success-bg: #EAF0DC;
+  --color-tape: rgba(232, 211, 173, 0.78);
+  --color-tape-border: rgba(185, 154, 118, 0.45);
+
+  /* Typography */
+  --font-latin: 'Lora', Georgia, 'Times New Roman', serif;
+  --font-hindi-display: 'Eczar', 'Noto Serif Devanagari', Georgia, serif;
+  --font-hindi-body: 'Noto Serif Devanagari', 'Eczar', Georgia, serif;
+
+  /* Fluid Type Scale */
+  --text-hero-hi: clamp(2.6rem, 5.4vw, 5.65rem);
+  --text-page-title: clamp(2.15rem, 3.8vw, 3.35rem);
+  --text-section: clamp(1.75rem, 2.9vw, 2.75rem);
+  --text-card-title: clamp(1.18rem, 1.5vw, 1.48rem);
+  --text-body: clamp(1.02rem, 1.15vw, 1.22rem);
+  --text-sm: clamp(0.9rem, 0.95vw, 1rem);
+
+  /* Spacing & Layout */
+  --max-width: 1500px;
+  --gutter: clamp(16px, 3vw, 44px);
+  --radius-pill: 999px;
+  --radius-sketch: 14px;
+  --radius-card: 10px;
+  --tap-min: 44px;
+
+  /* Elevation — flat ink & paper shadows, zero glassy blur */
+  --shadow-paper: 0 2px 6px rgba(41, 23, 15, 0.08), 0 1px 2px rgba(41, 23, 15, 0.06);
+  --shadow-book: 0 8px 18px rgba(41, 23, 15, 0.14), 0 2px 4px rgba(41, 23, 15, 0.08);
+  --shadow-tape: 0 1px 3px rgba(41, 23, 15, 0.14);
+
+  /* Motion */
+  --ease-sketch: cubic-bezier(0.22, 1, 0.36, 1);
+}

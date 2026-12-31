@@ -1,0 +1,125 @@
+.ink-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--tap-min);
+  padding: 10px 22px;
+  border-radius: 12px;
+  font-family: var(--font-latin);
+  font-weight: 600;
+  font-size: clamp(0.95rem, 1.05vw, 1.08rem);
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1.6px solid var(--color-espresso);
+  transition:
+    transform 160ms var(--ease-sketch),
+    background-color 160ms var(--ease-sketch),
+    border-color 160ms var(--ease-sketch),
+    box-shadow 160ms var(--ease-sketch);
+  user-select: none;
+  white-space: nowrap;
+}
+
+.ink-btn--sm {
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 0.94rem;
+}
+
+.ink-btn--lg {
+  min-height: 48px;
+  padding: 12px 26px;
+  font-size: 1.08rem;
+}
+
+.ink-btn--full {
+  width: 100%;
+}
+
+.ink-btn--primary {
+  background-color: var(--color-espresso);
+  background-image: radial-gradient(
+    circle at 30% 25%,
+    rgba(255, 243, 226, 0.08),
+    transparent 65%
+  );
+  color: var(--color-paper-raised);
+  box-shadow: 0 2px 6px rgba(41, 23, 15, 0.18);
+}
+
+.ink-btn--primary:hover:not(:disabled) {
+  background-color: var(--color-espresso-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(41, 23, 15, 0.22);
+}
+
+.ink-btn--primary:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.ink-btn--outline {
+  background-color: var(--color-paper-raised);
+  color: var(--color-ink);
+  border-color: var(--color-espresso);
+}
+
+.ink-btn--outline:hover:not(:disabled) {
+  background-color: var(--color-paper-warm);
+  transform: translateY(-1px);
+}
+
+.ink-btn--ghost {
+  background-color: transparent;
+  color: var(--color-ink);
+  border-color: transparent;
+  padding-inline: 12px;
+}
+
+.ink-btn--ghost:hover:not(:disabled) {
+  background-color: rgba(185, 154, 118, 0.16);
+}
+
+.ink-btn--disabled,
+.ink-btn:disabled {
+  background-color: #EFE1CC;
+  color: var(--color-muted);
+  border-color: rgba(185, 154, 118, 0.72);
+  font-style: italic;
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
+
+.ink-btn--loading {
+  cursor: wait;
+}
+
+.ink-btn__icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.ink-btn__spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: spinInk 700ms linear infinite;
+}
+
+@keyframes spinInk {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 360px) {
+  .ink-btn {
+    padding-inline: 14px;
+    font-size: 0.92rem;
+  }
+}

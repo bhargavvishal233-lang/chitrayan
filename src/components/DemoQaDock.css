@@ -1,0 +1,106 @@
+.demo-qa-dock {
+  position: fixed;
+  right: 12px;
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  z-index: 75;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  gap: 8px;
+  font-family: var(--font-latin);
+  font-size: 0.84rem;
+}
+
+@media (min-width: 820px) {
+  .demo-qa-dock {
+    right: 16px;
+    bottom: 12px;
+  }
+}
+
+.demo-qa-dock__toggle {
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--color-espresso);
+  background-color: var(--color-paper-raised);
+  color: var(--color-ink);
+  font-weight: 700;
+  font-size: 0.78rem;
+  box-shadow: var(--shadow-paper);
+  cursor: pointer;
+}
+
+.demo-qa-dock__panel {
+  margin-top: 8px;
+  width: min(295px, calc(100vw - 24px));
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--color-espresso);
+  background-color: var(--color-paper-raised);
+  box-shadow: 0 12px 26px rgba(41, 23, 15, 0.24);
+  display: grid;
+  gap: 10px;
+}
+
+.demo-qa-dock__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.demo-qa-dock__badge {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background-color: var(--color-ochre-soft);
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.demo-qa-dock__field {
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.demo-qa-dock__field select {
+  min-height: 36px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background-color: var(--color-paper);
+}
+
+.demo-qa-dock__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.demo-qa-dock__buttons {
+  display: grid;
+  gap: 6px;
+}
+
+.demo-qa-dock__buttons button {
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background-color: var(--color-paper);
+  cursor: pointer;
+  text-align: left;
+  font-weight: 600;
+}
+
+.demo-qa-dock__buttons button:hover {
+  background-color: var(--color-paper-warm);
+}
+
+.demo-qa-dock__reset {
+  border-color: var(--color-vermilion) !important;
+  color: var(--color-vermilion);
+}

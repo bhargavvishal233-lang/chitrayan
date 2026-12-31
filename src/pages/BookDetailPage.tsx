@@ -1,0 +1,263 @@
+import React, { useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { getBookBySlug } from '../data/books';
+import { formatInrFromPaise } from '../utils/currency';
+import { useStore } from '../state/storeContext';
+import { SiteHeader } from '../components/SiteHeader';
+import { BookCover } from '../components/BookCover';
+import { Tape } from '../components/PaperSurface';
+import { InkButton } from '../components/InkButton';
+import { WishlistToggle } from '../components/WishlistToggle';
+import { Accordion } from '../components/Accordion';
+import { Price } from '../components/Price';
+import { Footer } from '../components/Footer';
+import { EmptyState } from '../components/EmptyState';
+import { SaffronSwash } from '../components/SketchIcons';
+import { usePageMeta } from '../utils/usePageMeta';
+import './BookDetailPage.css';
+
+export const BookDetailPage: React.FC = () => {
+  const { slug } = useParams<{ slug: string }>();
+  const book = getBookBySlug(slug);
+  const { isBookOwned, getReadingProgress } = useStore();
+  const [selectedGalleryIdx, setSelectedGalleryIdx] = useState<number | null>(null);
+
+  usePageMeta({
+    title: book
+      ? `${book.title}${book.hindiTitle ? ` · ${book.hindiTitle}` : ''} — Chitrayan`
+      : 'Story not found — Chitrayan',
+    description: book
+      ? `${book.synopsis} Illustrated Hindi e-book in the ${book.collection} collection.`
+      : 'Explore illustrated Hindi storybooks from Chitrayan.',
+  });
+
+  if (!book) {
+    return (
+      <div className="book-detail-page">
+        <SiteHeader mode="detail" backTo="/explore" backLabel="Explore books" />
+        <main id="main-content" className="app-main app-main--with-mobile-nav container-sketch">
+          <div className="book-detail-not-found">
+            <EmptyState
+              variant="search"
+              title="Story not found"
+              description="We could not find that illustrated book in our catalogue. Browse our collections instead."
+              actionLabel="Explore books"
+              actionTo="/explore"
+            />
+          </div>
+          <Footer />
+        </main>
+      </div>
+    );
+  }
+
+  const isAvailable = book.availability === 'available' && book.pricePaise !== null;
+  const owned = isBookOwned(book.slug);
+  const progress = getReadingProgress(book.slug);
+  const selectedScene =
+    selectedGalleryIdx !== null ? book.gallery[selectedGalleryIdx] ?? null : null;
+
+  const accordionItems = [
+    {
+      id: 'about',
+      title: 'About this book',
+      content: (
+        <div className="book-detail__about-copy">
+          {book.aboutParagraphs.map((para, idx) => (
+            <p key={idx}>{para}</p>
+          ))}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="book-detail-page">
+      <SiteHeader
+        mode="detail"
+        backTo="/explore"
+        backLabel="Back to explore"
+        rightSlot={
+          <WishlistToggle
+            slug={book.slug}
+            bookTitle={book.title}
+            variant="heart-icon"
+          />
+        }
+      />
+
+      <main id="main-content" className="app-main app-main--with-mobile-nav">
+        <div className="container-sketch book-detail__breadcrumb-wrap">
+          <nav className="book-detail__breadcrumb" aria-label="Breadcrumb">
+            <Link to="/explore">Explore</Link>
+            <span aria-hidden="true">/</span>
+            <Link to={`/explore?collection=${encodeURIComponent(book.collection)}`}>
+              {book.collection}
+            </Link>
+          </nav>
+        </div>
+
+        <section className="container-sketch book-detail__grid">
+          {/* Left column: Cover / Gallery Showcase + 3 selectable taped thumbnails */}
+          <div className="book-detail__media-col">
+            <div className="book-detail__showcase">
+              {selectedScene ? (
+                <div className="book-detail__scene-preview">
+                  <img
+                    src={selectedScene.src}
+                    alt={selectedScene.alt}
+                    className="book-detail__scene-preview-img"
+                  />
+                  <p className="book-detail__scene-caption">{selectedScene.caption}</p>
+                  <button
+                    type="button"
+                    className="book-detail__reset-cover"
+                    onClick={() => setSelectedGalleryIdx(null)}
+                  >
+                    Show book cover
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="book-detail__cover-desktop">
+                    <BookCover book={book} size="hero" />
+                  </div>
+                  <div className="book-detail__cover-mobile">
+                    <img
+                      src={
+                        book.slug === 'samudra-ke-us-paar'
+                          ? '/art/scene-flight.webp'
+                          : book.coverPortraitImage
+                      }
+                      alt={`Illustration for ${book.title}`}
+                      className="book-detail__mobile-art"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="book-detail__gallery" role="group" aria-label="Book art gallery">
+              {book.gallery.map((item, idx) => {
+                const isSelected = selectedGalleryIdx === idx;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    aria-label={`View gallery artwork ${idx + 1}: ${item.caption}`}
+                    className={`book-detail__thumb ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() =>
+                      setSelectedGalleryIdx(isSelected ? null : idx)
+                    }
+                  >
+                    <Tape angle="flat" className="book-detail__thumb-tape" />
+                    <img
+                      src={item.src}
+                      alt={item.alt}
+                      className="book-detail__thumb-img"
+                      loading="lazy"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right column: Titles, specs, synopsis, purchase/preview actions, wishlist & About accordion */}
+          <div className="book-detail__info-col">
+            {book.hindiTitle && (
+              <h1 lang="hi" className="book-detail__hindi-title hindi-display">
+                {book.hindiTitle}
+              </h1>
+            )}
+            <div className="book-detail__swash" aria-hidden="true">
+              <SaffronSwash variant="wide" />
+            </div>
+
+            {book.hindiTitle ? (
+              <p className="book-detail__english-title">{book.title}</p>
+            ) : (
+              <h1 className="book-detail__english-title book-detail__english-title--h1">
+                {book.title}
+              </h1>
+            )}
+
+            <p className="book-detail__specs">
+              <span>{book.language}</span>
+              <span aria-hidden="true">•</span>
+              <span>{book.totalPages} pages</span>
+              <span aria-hidden="true">•</span>
+              <span>{book.format}</span>
+            </p>
+
+            <div className="book-detail__rule" aria-hidden="true" />
+
+            <p className="book-detail__synopsis">{book.synopsis}</p>
+
+            {isAvailable ? (
+              <div className="book-detail__actions">
+                {owned ? (
+                  <InkButton
+                    to={`/read/${book.slug}?page=${progress.lastPage}`}
+                    variant="primary"
+                    size="lg"
+                  >
+                    {progress.lastPage > 1 ? 'Resume reading' : 'Read book'}
+                  </InkButton>
+                ) : (
+                  <InkButton
+                    to={`/checkout/${book.slug}`}
+                    variant="primary"
+                    size="lg"
+                  >
+                    Buy eBook {formatInrFromPaise(book.pricePaise!)}
+                  </InkButton>
+                )}
+                <InkButton
+                  to={`/books/${book.slug}/preview?page=1`}
+                  variant="outline"
+                  size="lg"
+                >
+                  Free Preview
+                </InkButton>
+              </div>
+            ) : (
+              <div className="book-detail__coming-soon-box">
+                <Price
+                  pricePaise={null}
+                  availability="coming_soon"
+                  size="pill"
+                />
+                <p className="book-detail__coming-note">
+                  Proposed upcoming edition. Checkout and preview are not yet open.
+                </p>
+              </div>
+            )}
+
+            <div className="book-detail__wishlist-row">
+              <WishlistToggle
+                slug={book.slug}
+                bookTitle={book.title}
+                variant="inline-label"
+              />
+            </div>
+
+            <div className="book-detail__accordion">
+              <Accordion items={accordionItems} />
+            </div>
+
+            <img
+              src="/art/motif-mountains-sketch.webp"
+              alt=""
+              aria-hidden="true"
+              className="book-detail__mountains"
+            />
+          </div>
+        </section>
+
+        <Footer />
+      </main>
+    </div>
+  );
+};

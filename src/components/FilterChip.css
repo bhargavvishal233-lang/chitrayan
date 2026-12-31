@@ -1,0 +1,23 @@
+.filter-chip {
+  min-height: 44px;
+  padding: 6px 22px;
+  border-radius: 12px;
+  border: 1.5px solid var(--color-espresso);
+  background-color: var(--color-paper-raised);
+  color: var(--color-ink);
+  font-family: var(--font-latin);
+  font-style: italic;
+  font-weight: 600;
+  font-size: 1.02rem;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.filter-chip:hover {
+  background-color: var(--color-paper-warm);
+}
+
+.filter-chip.is-active {
+  background-color: var(--color-espresso);
+  color: var(--color-paper-raised);
+}

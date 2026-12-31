@@ -1,0 +1,81 @@
+.paper-surface {
+  position: relative;
+  border-radius: var(--radius-sketch);
+  border: 1px solid rgba(185, 154, 118, 0.62);
+  box-shadow: var(--shadow-paper);
+}
+
+.paper-surface--paper {
+  background-color: var(--color-paper);
+}
+
+.paper-surface--raised,
+.paper-surface--card,
+.paper-surface--taped {
+  background-color: var(--color-paper-raised);
+  background-image: radial-gradient(
+    circle at 20% 20%,
+    rgba(255, 255, 255, 0.45),
+    transparent 65%
+  );
+}
+
+.paper-surface__corner {
+  position: absolute;
+  width: 68px;
+  height: 56px;
+  opacity: 0.72;
+}
+
+.paper-surface__corner--tl {
+  top: 6px;
+  left: 6px;
+}
+
+.paper-surface__corner--br {
+  bottom: 6px;
+  right: 6px;
+}
+
+.torn-edge {
+  width: 100%;
+  height: 24px;
+  overflow: hidden;
+  pointer-events: none;
+  position: relative;
+  filter: drop-shadow(0 -2px 2px rgba(41, 23, 15, 0.08));
+}
+
+.torn-edge__svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sketch-tape {
+  position: absolute;
+  width: 68px;
+  height: 22px;
+  background: linear-gradient(
+    180deg,
+    rgba(235, 214, 174, 0.9) 0%,
+    rgba(222, 196, 150, 0.78) 100%
+  );
+  border-left: 1px dashed rgba(185, 154, 118, 0.55);
+  border-right: 1px dashed rgba(185, 154, 118, 0.55);
+  box-shadow: var(--shadow-tape);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.sketch-tape--left {
+  transform: rotate(-3.2deg);
+}
+
+.sketch-tape--right {
+  transform: rotate(2.6deg);
+}
+
+.sketch-tape--flat {
+  transform: rotate(-1.1deg);
+}
