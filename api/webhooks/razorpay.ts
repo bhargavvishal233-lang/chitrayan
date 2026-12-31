@@ -5,11 +5,11 @@ import {
   getSupabaseAdmin,
   hasSupabaseServerConfig,
   jsonNoStore,
-} from '../_lib/supabaseAdmin.ts';
+} from '../_lib/supabaseAdmin.js';
 import {
   isRazorpayWebhookConfigured,
   verifyRazorpayWebhookRawSignature,
-} from '../_lib/razorpayClient.ts';
+} from '../_lib/razorpayClient.js';
 
 interface WebhookEntityPayload {
   payload?: {

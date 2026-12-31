@@ -6,8 +6,8 @@ import {
   readJsonBody,
   requireAuthUser,
   UUID_PATTERN,
-} from '../_lib/supabaseAdmin.ts';
-import { getRazorpayClient, isRazorpayConfigured } from '../_lib/razorpayClient.ts';
+} from '../_lib/supabaseAdmin.js';
+import { getRazorpayClient, isRazorpayConfigured } from '../_lib/razorpayClient.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasSupabaseServerConfig()) {
@@ -29,14 +29,14 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const auth = await requireAuthUser(request, admin);
-  if (!auth.ok) return auth.response;
+  if ('response' in auth) return auth.response;
   const { user } = auth.ctx;
 
   const limited = await enforceRateLimit(admin, `reconcile:u:${user.id}`, 20, 60);
   if (limited) return limited;
 
   const bodyRes = await readJsonBody(request, 4096);
-  if (!bodyRes.ok) return bodyRes.response;
+  if ('response' in bodyRes) return bodyRes.response;
   const orderId = typeof bodyRes.data.orderId === 'string' ? bodyRes.data.orderId.trim() : '';
 
   if (!UUID_PATTERN.test(orderId)) {

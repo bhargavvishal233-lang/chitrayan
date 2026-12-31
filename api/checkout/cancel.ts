@@ -6,7 +6,7 @@ import {
   readJsonBody,
   requireAuthUser,
   UUID_PATTERN,
-} from '../_lib/supabaseAdmin.ts';
+} from '../_lib/supabaseAdmin.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasSupabaseServerConfig()) {
@@ -28,14 +28,14 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const auth = await requireAuthUser(request, admin);
-  if (!auth.ok) return auth.response;
+  if ('response' in auth) return auth.response;
   const { user } = auth.ctx;
 
   const limited = await enforceRateLimit(admin, `cancel:u:${user.id}`, 20, 60);
   if (limited) return limited;
 
   const bodyRes = await readJsonBody(request, 4096);
-  if (!bodyRes.ok) return bodyRes.response;
+  if ('response' in bodyRes) return bodyRes.response;
   const body = bodyRes.data;
 
   const orderId = typeof body.orderId === 'string' ? body.orderId.trim() : '';

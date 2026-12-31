@@ -4,7 +4,7 @@ import {
   hasSupabaseServerConfig,
   jsonNoStore,
   requireAuthUser,
-} from '../_lib/supabaseAdmin.ts';
+} from '../_lib/supabaseAdmin.js';
 
 export async function GET(request: Request): Promise<Response> {
   if (!hasSupabaseServerConfig()) {
@@ -26,7 +26,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const auth = await requireAuthUser(request, admin);
-  if (!auth.ok) return auth.response;
+  if ('response' in auth) return auth.response;
 
   const { user, role } = auth.ctx;
   if (role !== 'admin') {

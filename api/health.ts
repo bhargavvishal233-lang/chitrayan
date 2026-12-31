@@ -1,9 +1,9 @@
-import { hasSupabaseServerConfig, jsonNoStore } from './_lib/supabaseAdmin.ts';
+import { hasSupabaseServerConfig, jsonNoStore } from './_lib/supabaseAdmin.js';
 import {
   getRazorpayEnvConfig,
   isRazorpayConfigured,
   isRazorpayWebhookConfigured,
-} from './_lib/razorpayClient.ts';
+} from './_lib/razorpayClient.js';
 
 export async function GET(_request: Request): Promise<Response> {
   try {

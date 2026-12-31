@@ -8,8 +8,8 @@ import {
   readJsonBody,
   requireAuthUser,
   SLUG_PATTERN,
-} from '../_lib/supabaseAdmin.ts';
-import { getRazorpayClient, isRazorpayConfigured } from '../_lib/razorpayClient.ts';
+} from '../_lib/supabaseAdmin.js';
+import { getRazorpayClient, isRazorpayConfigured } from '../_lib/razorpayClient.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasSupabaseServerConfig()) {
@@ -39,7 +39,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const auth = await requireAuthUser(request, admin);
-  if (!auth.ok) return auth.response;
+  if ('response' in auth) return auth.response;
   const { user } = auth.ctx;
 
   const ip = getClientIp(request);
@@ -49,7 +49,7 @@ export async function POST(request: Request): Promise<Response> {
   if (limitedIp) return limitedIp;
 
   const bodyRes = await readJsonBody(request, 8192);
-  if (!bodyRes.ok) return bodyRes.response;
+  if ('response' in bodyRes) return bodyRes.response;
   const body = bodyRes.data;
 
   // Reject attempts to pass pricing, currency, ownership, or user identity from client.

@@ -5,7 +5,7 @@ import {
   jsonNoStore,
   requireAuthUser,
   SLUG_PATTERN,
-} from '../_lib/supabaseAdmin.ts';
+} from '../_lib/supabaseAdmin.js';
 
 const SIGNED_URL_EXPIRY_SECONDS = 60;
 
@@ -29,7 +29,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const auth = await requireAuthUser(request, admin);
-  if (!auth.ok) return auth.response;
+  if ('response' in auth) return auth.response;
   const { user, role } = auth.ctx;
 
   const limited = await enforceRateLimit(admin, `reader:u:${user.id}`, 60, 60);
