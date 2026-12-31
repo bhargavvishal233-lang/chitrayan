@@ -64,6 +64,7 @@ export const AppRoutes: React.FC = () => {
         <Route path="/wishlist" element={<WishlistPage />} />
         <Route path="/checkout/:slug" element={<CheckoutPage />} />
         <Route path="/sign-in" element={<SignInPage />} />
+        <Route path="/auth/callback" element={<SignInPage />} />
         <Route path="/orders" element={<OrdersPage />} />
         <Route path="/orders/:id" element={<OrderStatusPage />} />
         <Route path="/my-books" element={<MyBooksPage />} />

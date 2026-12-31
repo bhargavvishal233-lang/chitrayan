@@ -57,10 +57,30 @@ declare global {
 }
 
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
+const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
+const OAUTH_PENDING_KEY = 'chitrayan.google.oauth.pending.v1';
+export const GOOGLE_OAUTH_CALLBACK_PATH = '/auth/callback';
 
 let scriptLoadPromise: Promise<void> | null = null;
 let inMemoryAccessToken: string | null = null;
+let activeRedirectPromise: Promise<{ profile: GoogleUserProfile; returnTo: string } | null> | null = null;
+
+export function getGoogleRedirectUri(): string {
+  if (typeof window === 'undefined') return '';
+  return `${window.location.origin}${GOOGLE_OAUTH_CALLBACK_PATH}`;
+}
+
+function generateOAuthStateToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 export function getGoogleClientId(): string {
   return String(import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim();
@@ -246,6 +266,112 @@ export function requestGoogleOAuthProfile(
   }
 
   return preloadGoogleIdentityScript().then(runTokenPopup);
+}
+
+/**
+ * Builds an OAuth 2.0 full-page authorization URL using `/auth/callback`
+ * as `redirect_uri` and stores a single-use CSRF `state` token in `sessionStorage`.
+ */
+export function buildGoogleOAuthRedirectUrl(
+  returnTo: string,
+  clientId = getGoogleClientId(),
+): string {
+  if (!isGoogleOAuthConfigured(clientId)) {
+    throw {
+      code: 'missing_client_id',
+      message: 'Google OAuth 2.0 Client ID (VITE_GOOGLE_CLIENT_ID) is not configured yet.',
+    } satisfies GoogleOAuthConfigError;
+  }
+
+  const stateToken = generateOAuthStateToken();
+  try {
+    window.sessionStorage.setItem(
+      OAUTH_PENDING_KEY,
+      JSON.stringify({ state: stateToken, returnTo }),
+    );
+  } catch {
+    // Restricted storage mode; state validation will gracefully notify user
+  }
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getGoogleRedirectUri(),
+    response_type: 'token',
+    scope: 'openid email profile',
+    state: stateToken,
+    prompt: 'select_account',
+    include_granted_scopes: 'true',
+  });
+
+  return `${GOOGLE_AUTH_ENDPOINT}?${params.toString()}`;
+}
+
+export function completeGoogleOAuthRedirectIfPresent(
+  rawHash = typeof window !== 'undefined' ? window.location.hash : '',
+  rawSearch = typeof window !== 'undefined' ? window.location.search : '',
+): Promise<{ profile: GoogleUserProfile; returnTo: string } | null> {
+  const hashParams = new URLSearchParams(rawHash.startsWith('#') ? rawHash.slice(1) : rawHash);
+  const searchParams = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch);
+
+  const accessToken = hashParams.get('access_token');
+  const oauthError = hashParams.get('error') || searchParams.get('error');
+  const returnedState = hashParams.get('state') || searchParams.get('state');
+
+  if (!accessToken && !oauthError) {
+    return activeRedirectPromise ?? Promise.resolve(null);
+  }
+
+  if (typeof window !== 'undefined' && window.location.hash) {
+    try {
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      );
+    } catch {
+      // Ignore history errors in restricted frames
+    }
+  }
+
+  let storedState: string | null = null;
+  let storedReturnTo = '/my-books';
+  try {
+    const rawPending = window.sessionStorage.getItem(OAUTH_PENDING_KEY);
+    window.sessionStorage.removeItem(OAUTH_PENDING_KEY);
+    if (rawPending) {
+      const parsed = JSON.parse(rawPending) as { state?: string; returnTo?: string };
+      storedState = typeof parsed.state === 'string' ? parsed.state : null;
+      storedReturnTo = typeof parsed.returnTo === 'string' ? parsed.returnTo : '/my-books';
+    }
+  } catch {
+    storedState = null;
+  }
+
+  if (oauthError) {
+    return Promise.reject({
+      code: 'oauth_error',
+      message:
+        oauthError === 'access_denied'
+          ? 'Google sign-in permission was declined.'
+          : `Google sign-in error: ${oauthError}`,
+    } satisfies GoogleOAuthConfigError);
+  }
+
+  if (!storedState || !returnedState || storedState !== returnedState) {
+    return Promise.reject({
+      code: 'oauth_error',
+      message: 'Google OAuth 2.0 state check failed or expired. Please try signing in again.',
+    } satisfies GoogleOAuthConfigError);
+  }
+
+  inMemoryAccessToken = accessToken!;
+  const pending = fetchGoogleUserInfo(accessToken!)
+    .then((profile) => ({ profile, returnTo: storedReturnTo }))
+    .finally(() => {
+      activeRedirectPromise = null;
+    });
+  activeRedirectPromise = pending;
+  return pending;
 }
 
 export function revokeGoogleOAuthSession(): void {

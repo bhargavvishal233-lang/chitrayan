@@ -5,6 +5,7 @@ import { StoreProvider } from '../state/storeContext';
 import { AppRoutes } from '../App';
 import { filterCatalogueBooks } from '../data/books';
 import { formatInrFromPaise } from '../utils/currency';
+import { buildGoogleOAuthRedirectUrl } from '../auth/googleOAuth';
 
 function renderAt(initialEntries: string[]) {
   return render(
@@ -536,6 +537,48 @@ describe('Chitrayan storefront rules & journeys', () => {
       expect(
         screen.getByRole('alert'),
       ).toHaveTextContent(/Google sign-in window was closed before completing/i);
+    });
+    expect(screen.queryByRole('link', { name: 'Account' })).not.toBeInTheDocument();
+  });
+
+  it('Google OAuth 2.0 /auth/callback handles Authorized Redirect URI return with CSRF state check', async () => {
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '123456-test.apps.googleusercontent.com');
+
+    const redirectUrl = buildGoogleOAuthRedirectUrl('/explore?q=samudra');
+    const parsedUrl = new URL(redirectUrl);
+    expect(parsedUrl.origin).toBe('https://accounts.google.com');
+    expect(parsedUrl.searchParams.get('redirect_uri')).toBe('http://localhost:3000/auth/callback');
+    const state = parsedUrl.searchParams.get('state')!;
+    expect(state.length).toBeGreaterThan(8);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        sub: 'google-redirect-999',
+        name: 'Meera Verma',
+        email: 'meera@example.com',
+      }),
+    } as Response);
+
+    const { unmount } = renderAt([`/auth/callback#access_token=redir-token-1&state=${state}`]);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Explore stories' })).toBeInTheDocument();
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://www.googleapis.com/oauth2/v3/userinfo',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer redir-token-1' },
+      }),
+    );
+    expect(screen.getByLabelText(/Search books/i)).toHaveValue('samudra');
+    unmount();
+
+    // Mismatched state rejects safely for a guest session
+    window.localStorage.clear();
+    renderAt(['/auth/callback#access_token=evil-token&state=wrong-state']);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/state check failed/i);
     });
     expect(screen.queryByRole('link', { name: 'Account' })).not.toBeInTheDocument();
   });

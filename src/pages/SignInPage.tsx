@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { IS_DEMO_MODE } from '../config/demo';
 import {
+  buildGoogleOAuthRedirectUrl,
+  completeGoogleOAuthRedirectIfPresent,
   formatGoogleOAuthError,
   isGoogleOAuthConfigured,
   preloadGoogleIdentityScript,
@@ -17,6 +19,7 @@ import './StatePages.css';
 
 export const SignInPage: React.FC = () => {
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const {
     isSignedIn,
@@ -44,16 +47,58 @@ export const SignInPage: React.FC = () => {
   });
 
   useEffect(() => {
+    const hasCallbackParams =
+      Boolean(location.hash && (location.hash.includes('access_token=') || location.hash.includes('error='))) ||
+      searchParams.has('error');
+
+    if (hasCallbackParams || location.pathname === '/auth/callback') {
+      setGoogleLoading(true);
+      completeGoogleOAuthRedirectIfPresent(
+        location.hash || window.location.hash,
+        location.search || window.location.search,
+      )
+        .then((result) => {
+          if (!result) return;
+          signInWithGoogle(result.profile);
+          navigate(isSafeReturnPath(result.returnTo), { replace: true });
+        })
+        .catch((err) => {
+          setGoogleNotice({
+            kind: 'error',
+            message: formatGoogleOAuthError(err),
+          });
+        })
+        .finally(() => {
+          setGoogleLoading(false);
+        });
+      return;
+    }
+
     if (googleConfigured && !isSignedIn) {
       preloadGoogleIdentityScript().catch(() => {
         // Non-blocking preload; errors surface if user initiates sign-in
       });
     }
-  }, [googleConfigured, isSignedIn]);
+  }, [googleConfigured, isSignedIn, location.hash, location.search, location.pathname, searchParams, signInWithGoogle, navigate]);
 
   const handleContinueDemo = () => {
     signInDemoReader();
     navigate(returnTo, { replace: true });
+  };
+
+  const handleGoogleRedirect = () => {
+    if (googleLoading) return;
+    setGoogleNotice(null);
+    if (!googleConfigured) {
+      setGoogleNotice({
+        kind: 'config',
+        message:
+          'Google OAuth 2.0 Client ID (VITE_GOOGLE_CLIENT_ID) is not configured yet. Add your Google Web Client ID in .env.local or Vercel Environment Variables first.',
+      });
+      return;
+    }
+    const url = buildGoogleOAuthRedirectUrl(returnTo);
+    window.location.assign(url);
   };
 
   const handleGoogleSignIn = async () => {
@@ -77,6 +122,10 @@ export const SignInPage: React.FC = () => {
     } catch (err) {
       const code =
         err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+      if (code === 'popup_blocked') {
+        handleGoogleRedirect();
+        return;
+      }
       setGoogleNotice({
         kind: code === 'missing_client_id' ? 'config' : 'error',
         message: formatGoogleOAuthError(err),
@@ -173,7 +222,21 @@ export const SignInPage: React.FC = () => {
                 ? 'Google OAuth 2.0 session on this device'
                 : 'Local demo · One shared reader on this device'
             }
-            extraContent={googleAccountChip}
+            extraContent={
+              (googleAccountChip || googleNotice) ? (
+                <div className="oauth-signin-stack">
+                  {googleAccountChip}
+                  {googleNotice && (
+                    <div
+                      className={`oauth-notice oauth-notice--${googleNotice.kind}`}
+                      role={googleNotice.kind === 'error' ? 'alert' : 'status'}
+                    >
+                      <p>{googleNotice.message}</p>
+                    </div>
+                  )}
+                </div>
+              ) : null
+            }
             primaryLabel="Continue"
             primaryTo={returnTo}
             secondaryLabel="Sign out"
