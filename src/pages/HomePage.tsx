@@ -1,5 +1,5 @@
 import React from 'react';
-import { FEATURED_BOOK, getBookBySlug } from '../data/books';
+import { FEATURED_BOOK } from '../data/books';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { StoryHero } from '../components/StoryHero';
@@ -57,7 +57,8 @@ const HOW_IT_WORKS_STEPS = [
 ];
 
 export const HomePage: React.FC = () => {
-  const { isSignedIn, ownedSlugs, getReadingProgress } = useStore();
+  const { isSignedIn, ownedSlugs, getReadingProgress, getBookBySlug, catalogue } = useStore();
+  const featuredBook = catalogue[0] ?? FEATURED_BOOK;
   const ownedBooks = isSignedIn
     ? ownedSlugs
         .map((slug) => getBookBySlug(slug))
@@ -75,7 +76,7 @@ export const HomePage: React.FC = () => {
       <SiteHeader />
 
       <main id="main-content" className="app-main app-main--with-mobile-nav">
-        <StoryHero book={FEATURED_BOOK} />
+        <StoryHero book={featuredBook} />
 
         {isSignedIn && ownedBooks.length > 0 && (
           <section

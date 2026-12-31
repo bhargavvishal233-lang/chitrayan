@@ -10,15 +10,17 @@ import './PaperReceipt.css';
 interface PaperReceiptProps {
   book: BookItem;
   isProcessing: boolean;
-  onSimulatePayment: () => void;
-  demoNotice?: string;
+  onStartPayment: () => void;
+  paymentEnabled: boolean;
+  gatewayNotice?: string;
 }
 
 export const PaperReceipt: React.FC<PaperReceiptProps> = ({
   book,
   isProcessing,
-  onSimulatePayment,
-  demoNotice = 'Demo checkout · No money will be charged',
+  onStartPayment,
+  paymentEnabled,
+  gatewayNotice = 'Razorpay Test Mode · Server-verified checkout',
 }) => {
   const totalFormatted =
     book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : 'Unavailable';
@@ -62,29 +64,32 @@ export const PaperReceipt: React.FC<PaperReceiptProps> = ({
         <div className="paper-receipt__cta">
           <InkButton
             type="button"
-            variant="primary"
+            variant={paymentEnabled ? 'primary' : 'disabled'}
             size="lg"
             fullWidth
+            disabled={!paymentEnabled}
             loading={isProcessing}
-            onClick={onSimulatePayment}
+            onClick={onStartPayment}
             iconLeft={<IconLock size={18} />}
           >
             {isProcessing
-              ? 'Processing demo payment…'
-              : `Simulate payment ${totalFormatted}`}
+              ? 'Connecting to Razorpay…'
+              : paymentEnabled
+                ? `Pay securely ${totalFormatted}`
+                : 'Payments paused (setup pending)'}
           </InkButton>
         </div>
 
         <div className="paper-receipt__security" role="note">
           <span className="paper-receipt__security-line" aria-hidden="true" />
           <span className="paper-receipt__security-text">
-            <IconLock size={14} /> {demoNotice}
+            <IconLock size={14} /> {gatewayNotice}
           </span>
           <span className="paper-receipt__security-line" aria-hidden="true" />
         </div>
 
         <p className="paper-receipt__delivery">
-          Your eBook will appear in <strong>My Books</strong>.
+          Unlocked automatically after payment verification in <strong>My Books</strong>.
         </p>
       </PaperSurface>
       <Tape angle="right" className="paper-receipt__tape-bottom" />

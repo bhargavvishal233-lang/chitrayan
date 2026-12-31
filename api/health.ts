@@ -1,0 +1,31 @@
+import { hasSupabaseServerConfig, jsonNoStore } from './_lib/supabaseAdmin.ts';
+import {
+  getRazorpayEnvConfig,
+  isRazorpayConfigured,
+  isRazorpayWebhookConfigured,
+} from './_lib/razorpayClient.ts';
+
+export async function GET(_request: Request): Promise<Response> {
+  try {
+    const supabaseConfigured = hasSupabaseServerConfig();
+    const razorpayConfigured = isRazorpayConfigured();
+    const webhookConfigured = isRazorpayWebhookConfigured();
+    const rzpEnv = getRazorpayEnvConfig();
+
+    return jsonNoStore(
+      {
+        ok: true,
+        service: 'chitrayan-api',
+        supabaseConfigured,
+        razorpayConfigured,
+        webhookConfigured,
+        razorpayMode: razorpayConfigured ? rzpEnv.mode : 'unconfigured',
+        timestampIso: new Date().toISOString(),
+      },
+      200,
+    );
+  } catch (err) {
+    console.error('[api/health] unexpected error', err);
+    return jsonNoStore({ ok: false, code: 'HEALTH_CHECK_ERROR' }, 500);
+  }
+}

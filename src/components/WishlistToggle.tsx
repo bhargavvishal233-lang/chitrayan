@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useStore } from '../state/storeContext';
 import { IconBookmark, IconHeart } from './SketchIcons';
 import './WishlistToggle.css';
@@ -16,15 +17,25 @@ export const WishlistToggle: React.FC<WishlistToggleProps> = ({
   variant = 'icon',
   className = '',
 }) => {
-  const { isWishlisted, toggleWishlist } = useStore();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { isSignedIn, isWishlisted, toggleWishlist, showToast } = useStore();
   const saved = isWishlisted(slug);
   const [flicking, setFlicking] = useState(false);
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
+
+    if (!isSignedIn) {
+      const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
+      showToast('Sign in to save books to your wishlist');
+      navigate(`/sign-in?returnTo=${returnTo}`);
+      return;
+    }
+
     setFlicking(true);
-    toggleWishlist(slug);
+    void toggleWishlist(slug);
     window.setTimeout(() => setFlicking(false), 320);
   };
 

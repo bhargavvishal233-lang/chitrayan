@@ -1,9 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { getBookBySlug } from '../data/books';
-import { SAMUDRA_SAMPLE_PAGES, type StorySpreadPage } from '../data/samplePages';
-import { IS_DEMO_MODE } from '../config/demo';
+import type { ReaderPageItem } from '../lib/backendApi';
 import { useStore } from '../state/storeContext';
+import { formatInrFromPaise } from '../utils/currency';
 import { PageControls } from '../components/PageControls';
 import { EmptyState } from '../components/EmptyState';
 import { InkButton } from '../components/InkButton';
@@ -24,18 +23,33 @@ export const ReaderPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const book = getBookBySlug(slug);
   const {
+    authReady,
+    isLoadingAccount,
     isSignedIn,
+    userId,
+    supabaseConfigured,
+    supabaseConfigError,
+    getBookBySlug,
     isBookOwned,
     getReadingProgress,
     setLastReadPage,
+    resetReadingProgress,
     togglePageBookmark,
     isPageBookmarked,
+    loadEntitledBookPages,
+    refreshAccountSnapshot,
     showToast,
   } = useStore();
 
-  const [lockedDemoPages, setLockedDemoPages] = useState<StorySpreadPage[]>([]);
+  const book = getBookBySlug(slug);
+  const owned = book ? isBookOwned(book.slug) : false;
+
+  const [allPages, setAllPages] = useState<ReaderPageItem[]>([]);
+  const [pagesLoading, setPagesLoading] = useState(false);
+  const [pagesError, setPagesError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
   const [largeText, setLargeText] = useState(false);
@@ -46,18 +60,6 @@ export const ReaderPage: React.FC = () => {
   const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
-    let active = true;
-    if (IS_DEMO_MODE) {
-      import('../demo/demoReaderPages').then((mod) => {
-        if (active) setLockedDemoPages(mod.SAMUDRA_DEMO_LOCKED_PAGES);
-      });
-    }
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
     const onFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
@@ -65,15 +67,55 @@ export const ReaderPage: React.FC = () => {
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
-  const owned = book ? isBookOwned(book.slug) : false;
-  const savedProgress = book ? getReadingProgress(book.slug) : { lastPage: 1, bookmarks: [], updatedAtIso: '' };
+  // Load protected + preview pages strictly from authenticated server endpoint.
+  useEffect(() => {
+    setAllPages([]);
+    setPagesError(null);
 
-  const allPages: StorySpreadPage[] =
-    book?.slug === 'samudra-ke-us-paar'
-      ? [...SAMUDRA_SAMPLE_PAGES, ...lockedDemoPages]
-      : [];
+    if (!authReady || isLoadingAccount || !isSignedIn || !book || !owned || !supabaseConfigured) {
+      return;
+    }
+
+    const ac = new AbortController();
+    setPagesLoading(true);
+
+    loadEntitledBookPages(book.slug, ac.signal)
+      .then((res) => {
+        if (ac.signal.aborted) return;
+        if (!res.ok) {
+          if (res.status === 403) {
+            void refreshAccountSnapshot();
+          }
+          setPagesError(res.message);
+          return;
+        }
+        setAllPages(res.pages);
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setPagesLoading(false);
+      });
+
+    return () => {
+      ac.abort();
+    };
+  }, [
+    authReady,
+    isLoadingAccount,
+    isSignedIn,
+    userId,
+    book,
+    owned,
+    supabaseConfigured,
+    reloadNonce,
+    loadEntitledBookPages,
+    refreshAccountSnapshot,
+  ]);
+
+  const savedProgress = book
+    ? getReadingProgress(book.slug)
+    : { lastPage: 1, bookmarks: [], updatedAtIso: '' };
+
   const totalPages = book?.totalPages || allPages.length || 10;
-
   const pageParamRaw = searchParams.get('page');
   const parsedParam = pageParamRaw !== null ? Number(pageParamRaw) : savedProgress.lastPage;
   const currentPage = Number.isFinite(parsedParam)
@@ -88,14 +130,26 @@ export const ReaderPage: React.FC = () => {
     noIndex: true,
   });
 
-  // Persist last read page & sync clean page query param
   useEffect(() => {
-    if (!book || !isSignedIn || !owned || !IS_DEMO_MODE) return;
-    setLastReadPage(book.slug, currentPage);
+    if (!authReady || !book || !isSignedIn || !owned || pagesError || allPages.length === 0) {
+      return;
+    }
+    void setLastReadPage(book.slug, currentPage);
     if (Number(searchParams.get('page')) !== currentPage) {
       setSearchParams({ page: String(currentPage) }, { replace: true });
     }
-  }, [book, isSignedIn, owned, currentPage, searchParams, setSearchParams, setLastReadPage]);
+  }, [
+    authReady,
+    book,
+    isSignedIn,
+    owned,
+    pagesError,
+    allPages.length,
+    currentPage,
+    searchParams,
+    setSearchParams,
+    setLastReadPage,
+  ]);
 
   const goToPage = useCallback(
     (nextPage: number) => {
@@ -107,6 +161,15 @@ export const ReaderPage: React.FC = () => {
     },
     [currentPage, totalPages, setSearchParams],
   );
+
+  const handleStartOver = useCallback(() => {
+    if (!book) return;
+    setChaptersOpen(false);
+    setCurlKey((k) => k + 1);
+    setSearchParams({ page: '1' }, { replace: false });
+    void resetReadingProgress(book.slug);
+    showToast('Restarted at page 1');
+  }, [book, resetReadingProgress, setSearchParams, showToast]);
 
   const handleNextOrFinish = useCallback(() => {
     if (currentPage >= totalPages) {
@@ -182,7 +245,6 @@ export const ReaderPage: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [book, isSignedIn, owned, currentPage, totalPages, goToPage, navigate, chaptersOpen, closeChapters]);
 
-  // Unknown book
   if (!book) {
     return (
       <div className="reader-page">
@@ -199,15 +261,27 @@ export const ReaderPage: React.FC = () => {
     );
   }
 
-  // Production guard
-  if (!IS_DEMO_MODE) {
+  if (!authReady || isLoadingAccount) {
+    return (
+      <div className="reader-page">
+        <main id="main-content" className="app-main container-sketch reader-guard">
+          <div className="reader-loading">Verifying your reading access…</div>
+        </main>
+      </div>
+    );
+  }
+
+  if (!supabaseConfigured) {
     return (
       <div className="reader-page">
         <main id="main-content" className="app-main container-sketch reader-guard">
           <EmptyState
             variant="bookshelf"
-            title="Protected reader offline"
-            description="Authorized page delivery is handled in production backend integration (Stage 6)."
+            title="Reader offline"
+            description={
+              supabaseConfigError ||
+              'Backend configuration is pending. Protected story delivery is unavailable without Supabase.'
+            }
             actionLabel="Back to book"
             actionTo={`/books/${book.slug}`}
           />
@@ -216,14 +290,13 @@ export const ReaderPage: React.FC = () => {
     );
   }
 
-  // Auth guard
   if (!isSignedIn) {
     const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
     return <Navigate to={`/sign-in?returnTo=${returnTo}`} replace />;
   }
 
-  // Ownership guard (for direct /read/:slug URLs)
   if (!owned) {
+    const priceLabel = book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : '';
     return (
       <div className="reader-page">
         <header className="reader-bar">
@@ -251,10 +324,10 @@ export const ReaderPage: React.FC = () => {
               {book.availability === 'available' ? (
                 <>
                   <InkButton to={`/checkout/${book.slug}`} variant="primary">
-                    Buy eBook ₹49
+                    Buy eBook {priceLabel}
                   </InkButton>
                   <InkButton to={`/books/${book.slug}/preview?page=1`} variant="outline">
-                    Free Preview (Pages 1–3)
+                    Free Preview (Pages 1–{book.samplePageCount || 3})
                   </InkButton>
                 </>
               ) : (
@@ -269,12 +342,37 @@ export const ReaderPage: React.FC = () => {
     );
   }
 
-  const pageContent = allPages[currentPage - 1];
+  if (pagesError) {
+    return (
+      <div className="reader-page">
+        <header className="reader-bar">
+          <div className="container-sketch reader-bar__inner">
+            <Link to="/my-books" className="reader-bar__back">
+              <IconArrowLeft size={18} />
+              <span>My Books</span>
+            </Link>
+            <span className="reader-bar__title">{book.title}</span>
+            <span aria-hidden="true" className="reader-bar__spacer" />
+          </div>
+        </header>
+        <main id="main-content" className="app-main container-sketch reader-guard">
+          <EmptyState
+            variant="bookshelf"
+            title="Could not load protected story pages"
+            description={pagesError}
+            actionLabel="Try again"
+            onAction={() => setReloadNonce((n) => n + 1)}
+          />
+        </main>
+      </div>
+    );
+  }
+
+  const pageContent = allPages.find((p) => p.pageNumber === currentPage) ?? allPages[currentPage - 1];
   const bookmarkedThisPage = isPageBookmarked(book.slug, currentPage);
 
   return (
     <div ref={readerRootRef} className="reader-page">
-      {/* Compact reader toolbar (Board 10 & Board 12 right) */}
       <header className="reader-bar">
         <div className="container-sketch reader-bar__inner">
           <Link to="/my-books" className="reader-bar__back">
@@ -290,6 +388,18 @@ export const ReaderPage: React.FC = () => {
           </div>
 
           <div className="reader-bar__actions">
+            {currentPage > 1 && (
+              <button
+                type="button"
+                className="reader-bar__icon-btn"
+                aria-label="Start over at page 1"
+                title="Start over at page 1"
+                onClick={handleStartOver}
+              >
+                <span className="reader-bar__btn-label">Start over</span>
+              </button>
+            )}
+
             <button
               ref={chaptersToggleRef}
               type="button"
@@ -318,7 +428,9 @@ export const ReaderPage: React.FC = () => {
                   ? `Page ${currentPage} bookmarked`
                   : `Bookmark page ${currentPage}`
               }
-              onClick={() => togglePageBookmark(book.slug, currentPage)}
+              onClick={() => {
+                void togglePageBookmark(book.slug, currentPage);
+              }}
             >
               <IconBookmark size={21} filled={bookmarkedThisPage} />
               <span className="reader-bar__page-tag">{currentPage}</span>
@@ -447,21 +559,29 @@ export const ReaderPage: React.FC = () => {
           }
         }}
       >
-        {pageContent ? (
+        {pagesLoading ? (
+          <div className="reader-loading">Loading story pages from private library…</div>
+        ) : pageContent ? (
           <article key={curlKey} className="book-spread" aria-label={`Story page ${currentPage} of ${totalPages}`}>
             <div className="book-spread__binding">
               <div className="book-spread__page book-spread__page--left">
-                <picture>
-                  <source
-                    media="(max-width: 819px)"
-                    srcSet={pageContent.mobileImage ?? pageContent.image}
-                  />
-                  <img
-                    src={pageContent.image}
-                    alt={pageContent.alt}
-                    className="book-spread__art"
-                  />
-                </picture>
+                {pageContent.image ? (
+                  <picture>
+                    <source
+                      media="(max-width: 819px)"
+                      srcSet={pageContent.mobileImage ?? pageContent.image}
+                    />
+                    <img
+                      src={pageContent.image}
+                      alt={pageContent.alt}
+                      className="book-spread__art"
+                    />
+                  </picture>
+                ) : (
+                  <div className="reader-loading">
+                    Protected illustration queued in private storage (`book-assets`).
+                  </div>
+                )}
               </div>
 
               <div className="book-spread__spine" aria-hidden="true" />
@@ -478,7 +598,7 @@ export const ReaderPage: React.FC = () => {
                     {largeText ? 'Default text' : 'Aa + Larger text'}
                   </button>
                   <span className="book-spread__demo-badge">
-                    Original Hindi retelling · Demo reader
+                    Original Hindi retelling · Protected edition
                   </span>
                 </div>
 

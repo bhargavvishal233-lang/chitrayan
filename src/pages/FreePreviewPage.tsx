@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { getBookBySlug } from '../data/books';
-import { SAMUDRA_SAMPLE_PAGES } from '../data/samplePages';
+import { SAMUDRA_SAMPLE_PAGES, type StorySpreadPage } from '../data/samplePages';
+import { getSupabaseClient } from '../lib/supabaseClient';
+import { fetchPublicPreviewPages } from '../lib/backendApi';
 import { formatInrFromPaise } from '../utils/currency';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
@@ -22,14 +23,37 @@ import './FreePreviewPage.css';
 export const FreePreviewPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { getBookBySlug, isBookOwned, getReadingProgress } = useStore();
   const book = getBookBySlug(slug);
-  const { isBookOwned, getReadingProgress } = useStore();
   const touchStartX = useRef<number | null>(null);
   const [largeText, setLargeText] = useState(false);
 
+  const [remotePages, setRemotePages] = useState<StorySpreadPage[] | null>(null);
+
+  useEffect(() => {
+    if (!book || book.availability !== 'available') return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    let active = true;
+    fetchPublicPreviewPages(supabase, book.slug)
+      .then((pages) => {
+        if (active && pages && pages.length > 0) {
+          setRemotePages(pages.slice(0, book.samplePageCount || 3));
+        }
+      })
+      .catch(() => {
+        // Fallback strictly covers public sample pages 1-3 only
+      });
+    return () => {
+      active = false;
+    };
+  }, [book]);
+
   const samplePages =
-    book?.slug === 'samudra-ke-us-paar' ? SAMUDRA_SAMPLE_PAGES : [];
-  const maxSamplePage = samplePages.length || 1;
+    remotePages ??
+    (book?.slug === 'samudra-ke-us-paar' ? SAMUDRA_SAMPLE_PAGES : []);
+  const maxSamplePage = Math.min(book?.samplePageCount || 3, samplePages.length) || 1;
 
   const rawPageParam = Number(searchParams.get('page') ?? '1');
   const requestedOutOfRange =
@@ -135,12 +159,11 @@ export const FreePreviewPage: React.FC = () => {
         <div className="container-sketch preview-wrap">
           {outOfRangeNotice && (
             <div className="preview-limit-banner" role="status">
-              Free preview includes sample pages 1–{maxSamplePage} only. Purchase the eBook to continue beyond page {maxSamplePage}.
+              Free preview includes sample pages 1–{maxSamplePage} only. Purchase the eBook to read pages {maxSamplePage + 1}–{book.totalPages}.
             </div>
           )}
 
           <div className="preview-grid">
-            {/* Left column: Taped illustration + sample navigation */}
             <div className="preview-art-col">
               <div className="preview-art-card">
                 <Tape angle="flat" className="preview-art-card__tape" />
@@ -192,7 +215,6 @@ export const FreePreviewPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Right column: Sample reading page OR Board 05 brass lock panel on page 3 */}
             <div className="preview-side-col">
               <BotanicalCorner className="preview-side-col__corner" flipX />
               <div className="preview-side-col__head">
@@ -228,7 +250,7 @@ export const FreePreviewPage: React.FC = () => {
                   <h2 className="preview-lock-panel__title">Continue the story</h2>
                   <LotusDivider className="preview-lock-panel__divider" />
                   <p className="preview-lock-panel__read-count">
-                    {maxSamplePage} of {book.totalPages} pages read
+                    {maxSamplePage} of {book.totalPages} pages free preview
                   </p>
 
                   <div className="preview-lock-panel__actions">
@@ -260,7 +282,7 @@ export const FreePreviewPage: React.FC = () => {
                       Back to book
                     </InkButton>
                   </div>
-                  <span className="preview-demo-pill">Demo sample preview</span>
+                  <span className="preview-demo-pill">Free sample · Pages 1–{maxSamplePage}</span>
                 </div>
               ) : (
                 <article

@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { getBookBySlug } from '../data/books';
 import { formatInrFromPaise } from '../utils/currency';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
@@ -18,8 +17,8 @@ import './BookDetailPage.css';
 
 export const BookDetailPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
+  const { getBookBySlug, isBookOwned, getReadingProgress } = useStore();
   const book = getBookBySlug(slug);
-  const { isBookOwned, getReadingProgress } = useStore();
   const [selectedGalleryIdx, setSelectedGalleryIdx] = useState<number | null>(null);
 
   usePageMeta({

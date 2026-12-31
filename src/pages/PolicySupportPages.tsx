@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { STORE_CONFIG } from '../config/demo';
+import { STORE_CONFIG } from '../config/appConfig';
 import { SiteHeader } from '../components/SiteHeader';
 import { PaperSurface } from '../components/PaperSurface';
 import { Accordion } from '../components/Accordion';
@@ -32,8 +32,9 @@ export const HelpPage: React.FC = () => {
       title: 'Where do unlocked books live?',
       content: (
         <p>
-          Once unlocked, stories appear in <Link to="/my-books">My Books</Link> and
-          preserve your reading page and bookmarks locally in this demo.
+          Once payment is verified, stories unlock permanently under your signed-in account
+          in <Link to="/my-books">My Books</Link> with per-account reading progress and
+          bookmarks stored securely in Supabase PostgreSQL.
         </p>
       ),
     },
@@ -69,7 +70,7 @@ export const HelpPage: React.FC = () => {
             <SaffronSwash variant="short" />
           </div>
           <p className="policy-card__lead">
-            Answers for reading, previews, demo checkout, and locating your unlocked eBooks.
+            Answers for previews, Razorpay checkout verification, and locating your unlocked eBooks.
           </p>
           <Accordion items={faqs} defaultOpenId="preview" />
           <div className="policy-card__actions">
@@ -93,7 +94,7 @@ export const ContactPage: React.FC = () => {
 
   usePageMeta({
     title: 'Contact support — Chitrayan · चित्रायन',
-    description: 'Configurable support contact instructions for Chitrayan.',
+    description: 'Support contact instructions for Chitrayan.',
   });
 
   const mailtoSubject = encodeURIComponent(
@@ -113,11 +114,6 @@ export const ContactPage: React.FC = () => {
           <h1 className="policy-card__title">Contact support</h1>
           <div className="policy-card__swash" aria-hidden="true">
             <SaffronSwash variant="short" />
-          </div>
-
-          <div className="policy-draft-note" role="note">
-            <strong>Demo phase notice:</strong> Live support ticket submission is disabled
-            in this frontend prototype so no fake submission confirmation is shown.
           </div>
 
           <p>
@@ -163,8 +159,8 @@ interface PolicyDocumentProps {
 
 const PolicyDocumentPage: React.FC<PolicyDocumentProps> = ({ title, sections }) => {
   usePageMeta({
-    title: `${title} (Draft) — Chitrayan · चित्रायन`,
-    description: `Draft ${title.toLowerCase()} document for Chitrayan review.`,
+    title: `${title} — Chitrayan · चित्रायन`,
+    description: `${title} document for Chitrayan.`,
   });
 
   return (
@@ -172,7 +168,6 @@ const PolicyDocumentPage: React.FC<PolicyDocumentProps> = ({ title, sections }) 
       <SiteHeader />
       <main id="main-content" className="app-main app-main--with-mobile-nav container-sketch policy-wrap">
         <PaperSurface variant="raised" showCorners className="policy-card">
-          <span className="policy-draft-badge">Draft policy for review only</span>
           <h1 className="policy-card__title">{title}</h1>
           <div className="policy-card__swash" aria-hidden="true">
             <SaffronSwash variant="short" />
@@ -207,12 +202,12 @@ export const PrivacyPage: React.FC = () => (
     title="Privacy Policy"
     sections={[
       {
-        heading: '1. Local demo storage',
-        body: 'In this frontend review build, your demo wishlist, reading progress, page bookmarks, and simulated orders are stored only in your browser localStorage. No analytics trackers or external identity services are active.',
+        heading: '1. Account-isolated storage',
+        body: 'Your Chitrayan profile, orders, active entitlements, wishlist, reading progress, and bookmarks are stored under your unique account UUID in Supabase PostgreSQL protected by strict Row Level Security policies. No reading data is shared across different accounts on the same device.',
       },
       {
-        heading: '2. Production review placeholder',
-        body: 'Before public launch (Stage 6), this draft policy will be updated with final merchant contact details, authenticated account retention rules, and Razorpay payment metadata disclosures.',
+        heading: '2. Authentication and payment metadata',
+        body: 'Sign-in uses Google OAuth 2.0 via Supabase PKCE or email/password authentication. Card, UPI, and netbanking details are processed strictly by Razorpay; Chitrayan stores only verified gateway order and payment reference IDs.',
       },
     ]}
   />
@@ -224,11 +219,11 @@ export const TermsPage: React.FC = () => (
     sections={[
       {
         heading: '1. Personal reading license',
-        body: 'Chitrayan illustrated storybooks and sketchbook artwork are intended for personal, non-commercial reading. Redistribution or re-uploading of protected chapters is not permitted.',
+        body: 'Chitrayan illustrated storybooks and sketchbook artwork are intended for personal, non-commercial reading by the purchasing account holder. Redistribution or re-uploading of protected pages or files is not permitted.',
       },
       {
-        heading: '2. Draft status',
-        body: 'These terms are provided as a structured draft for legal and merchant review prior to Stage 6 production launch.',
+        heading: '2. Account security',
+        body: 'Access to paid chapters beyond the public preview requires an authenticated session holding a verified active entitlement.',
       },
     ]}
   />
@@ -239,12 +234,12 @@ export const RefundsPage: React.FC = () => (
     title="Refund Policy"
     sections={[
       {
-        heading: '1. Digital deliveries',
-        body: 'Because digital storybooks unlock immediately upon payment confirmation, completed orders are generally non-refundable except in cases of verified duplicate charges or unresolved technical delivery failures.',
+        heading: '1. Digital deliveries and entitlement revocation',
+        body: 'Digital eBooks unlock automatically once payment is confirmed via signature and gateway capture verification. If a refund or chargeback dispute is processed, the corresponding order status is updated and reading access is revoked automatically.',
       },
       {
         heading: '2. Pending or failed payments',
-        body: 'Pending or failed payment attempts do not grant access and will not be billed twice. Draft terms are pending final merchant approval.',
+        body: 'Pending, failed, or cancelled checkout attempts do not grant access and duplicate pending orders are prevented automatically.',
       },
     ]}
   />

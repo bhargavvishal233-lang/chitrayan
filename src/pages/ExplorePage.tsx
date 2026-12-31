@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { type CollectionId, filterCatalogueBooks } from '../data/books';
+import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { SearchField } from '../components/SearchField';
 import { FilterChip } from '../components/FilterChip';
@@ -26,6 +27,7 @@ function parseCollectionParam(raw: string | null): 'All' | CollectionId {
 }
 
 export const ExplorePage: React.FC = () => {
+  const { catalogue } = useStore();
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get('q') ?? '';
   const collection = parseCollectionParam(searchParams.get('collection'));
@@ -38,8 +40,8 @@ export const ExplorePage: React.FC = () => {
   });
 
   const filteredBooks = useMemo(
-    () => filterCatalogueBooks(query, collection, availableOnly),
-    [query, collection, availableOnly],
+    () => filterCatalogueBooks(query, collection, availableOnly, catalogue),
+    [query, collection, availableOnly, catalogue],
   );
 
   const handleQueryChange = (nextQ: string) => {

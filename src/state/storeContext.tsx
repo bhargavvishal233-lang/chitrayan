@@ -1,668 +1,1074 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { getBookBySlug } from '../data/books';
-import { formatInrFromPaise } from '../utils/currency';
-import { IS_DEMO_MODE } from '../config/demo';
-import { type GoogleUserProfile, revokeGoogleOAuthSession } from '../auth/googleOAuth';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { Session, User } from '@supabase/supabase-js';
+import { BOOKS_CATALOGUE, type BookItem, getBookBySlug as getStaticBookBySlug } from '../data/books';
+import {
+  getSupabaseClient,
+  getSupabaseConfigError,
+  isSupabaseConfigured,
+} from '../lib/supabaseClient';
+import {
+  buildOAuthCallbackUrl,
+  buildPasswordResetRedirectUrl,
+  sanitizeReturnTo,
+} from '../lib/authRedirect';
+import {
+  type AccountRole,
+  type AdminOverviewSuccess,
+  type ApiErrorResult,
+  type BackendHealthStatus,
+  type CreateOrderSuccess,
+  type DownloadUrlSuccess,
+  type EntitlementRecord,
+  type OrderRecord,
+  type ReaderPagesSuccess,
+  type UserProfileRecord,
+  type VerifyPaymentSuccess,
+  apiCancelOrder,
+  apiCreateOrder,
+  apiFetchAdminOverview,
+  apiFetchDownloadUrl,
+  apiFetchReaderPages,
+  apiReconcileOrder,
+  apiVerifyPayment,
+  fetchBackendHealth,
+  fetchPublicBooks,
+  fetchUserAccountSnapshot,
+} from '../lib/backendApi';
 
-export type AuthProviderKind = 'demo' | 'google' | null;
-export type DemoCheckoutOutcome = 'confirmed' | 'pending' | 'failed' | 'cancelled' | 'loading';
+const LEGACY_LOCAL_STATE_KEYS = [
+  'chitrayan.store.state.v1',
+  'chitrayan.google.oauth.pending.v1',
+];
 
-export type OrderStatus = 'loading' | 'pending' | 'confirmed' | 'failed' | 'cancelled' | 'refunded';
+export type { OrderRecord };
+export type { OrderStatus, AccountRole } from '../lib/backendApi';
 
-export interface OrderRecord {
-  id: string;
-  bookSlug: string;
-  bookTitle: string;
-  amountPaise: number;
-  createdAtIso: string;
-  status: OrderStatus;
-  providerLabel: string;
-}
-
-export interface ReadingProgressRecord {
+export interface BookReadingProgress {
   lastPage: number;
   bookmarks: number[];
   updatedAtIso: string;
 }
 
-export interface ToastNotice {
+export interface ToastState {
   id: number;
   message: string;
   actionLabel?: string;
   onAction?: () => void;
 }
 
-interface PersistedState {
-  isSignedIn: boolean;
-  authProvider: AuthProviderKind;
-  readerId: string;
-  readerName: string;
-  readerEmail: string | null;
-  readerAvatarUrl: string | null;
-  guestWishlist: string[];
-  readerWishlist: string[];
-  guestMergedIntoReader: boolean;
-  orders: OrderRecord[];
-  progressByBook: Record<string, ReadingProgressRecord>;
-  qaOutcome: DemoCheckoutOutcome;
-  keepPendingOnCheck: boolean;
-}
-
-const STORAGE_KEY = 'chitrayan.store.state.v1';
-
-const DEFAULT_PERSISTED_STATE: PersistedState = {
-  isSignedIn: false,
-  authProvider: null,
-  readerId: 'demo-reader',
-  readerName: 'Demo Reader',
-  readerEmail: null,
-  readerAvatarUrl: null,
-  guestWishlist: [],
-  readerWishlist: [],
-  guestMergedIntoReader: false,
-  orders: [],
-  progressByBook: {},
-  qaOutcome: 'confirmed',
-  keepPendingOnCheck: false,
-};
-
-function readInitialState(): PersistedState {
-  if (typeof window === 'undefined') return DEFAULT_PERSISTED_STATE;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PERSISTED_STATE;
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    return {
-      ...DEFAULT_PERSISTED_STATE,
-      ...parsed,
-      authProvider:
-        parsed.authProvider ?? (parsed.isSignedIn ? 'demo' : null),
-      readerEmail:
-        typeof parsed.readerEmail === 'string' ? parsed.readerEmail : null,
-      readerAvatarUrl:
-        typeof parsed.readerAvatarUrl === 'string' ? parsed.readerAvatarUrl : null,
-      guestWishlist: Array.isArray(parsed.guestWishlist) ? parsed.guestWishlist : [],
-      readerWishlist: Array.isArray(parsed.readerWishlist) ? parsed.readerWishlist : [],
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-      progressByBook:
-        parsed.progressByBook && typeof parsed.progressByBook === 'object'
-          ? parsed.progressByBook
-          : {},
-    };
-  } catch {
-    return DEFAULT_PERSISTED_STATE;
-  }
-}
-
-export function isSafeReturnPath(candidate: string | null | undefined): string {
-  if (!candidate) return '/my-books';
-  if (!candidate.startsWith('/') || candidate.startsWith('//') || candidate.startsWith('/\\')) {
-    return '/my-books';
-  }
-  return candidate;
-}
+export const isSafeReturnPath = sanitizeReturnTo;
 
 interface StoreContextValue {
+  authReady: boolean;
+  isLoadingAccount: boolean;
   isSignedIn: boolean;
-  authProvider: AuthProviderKind;
+  userId: string | null;
   readerName: string;
   readerEmail: string | null;
   readerAvatarUrl: string | null;
+  accountRole: AccountRole;
+  supabaseConfigured: boolean;
+  supabaseConfigError: string | null;
+  backendHealth: BackendHealthStatus;
+  catalogue: BookItem[];
+  getBookBySlug: (slug: string | undefined) => BookItem | undefined;
+  ownedSlugs: string[];
   wishlistSlugs: string[];
   orders: OrderRecord[];
-  ownedSlugs: string[];
+  entitlements: Record<string, EntitlementRecord>;
+  toast: ToastState | null;
   isProcessingCheckout: boolean;
-  qaOutcome: DemoCheckoutOutcome;
-  keepPendingOnCheck: boolean;
-  toast: ToastNotice | null;
+  showToast: (
+    msg: string,
+    action?: { actionLabel: string; onAction: () => void },
+  ) => void;
   dismissToast: () => void;
-  showToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
-  isWishlisted: (slug: string) => boolean;
-  toggleWishlist: (slug: string) => void;
-  removeFromWishlist: (slug: string) => void;
+  signInWithGoogle: (returnTo?: string) => Promise<{ error?: string }>;
+  signInWithPassword: (email: string, password: string) => Promise<{ error?: string }>;
+  signUpWithEmail: (params: {
+    email: string;
+    password: string;
+    displayName: string;
+    returnTo?: string;
+  }) => Promise<{ error?: string; needsEmailVerification?: boolean }>;
+  requestPasswordReset: (email: string) => Promise<{ error?: string }>;
+  updatePassword: (newPassword: string) => Promise<{ error?: string }>;
+  completeAuthCallback: (
+    search: string,
+    hash: string,
+  ) => Promise<{ returnTo: string; isRecovery: boolean; error?: string }>;
+  signOut: () => Promise<void>;
   isBookOwned: (slug: string) => boolean;
-  getActivePendingOrderForBook: (slug: string) => OrderRecord | undefined;
-  getOrderById: (id: string | undefined) => OrderRecord | undefined;
-  signInDemoReader: () => void;
-  signInWithGoogle: (profile: GoogleUserProfile) => void;
-  signOutDemoReader: () => void;
-  simulateCheckout: (
-    bookSlug: string,
-    overrideOutcome?: DemoCheckoutOutcome,
-  ) => Promise<{ status: OrderStatus; orderId?: string }>;
-  checkPendingOrderStatus: (orderId: string) => Promise<OrderStatus>;
-  refundOrder: (orderId: string) => void;
-  getReadingProgress: (slug: string) => ReadingProgressRecord;
-  setLastReadPage: (slug: string, page: number) => void;
-  togglePageBookmark: (slug: string, page: number) => void;
+  isWishlisted: (slug: string) => boolean;
+  toggleWishlist: (slug: string) => Promise<void>;
+  getReadingProgress: (slug: string) => BookReadingProgress;
+  setLastReadPage: (slug: string, page: number) => Promise<void>;
+  resetReadingProgress: (slug: string) => Promise<void>;
+  togglePageBookmark: (slug: string, page: number) => Promise<void>;
   isPageBookmarked: (slug: string, page: number) => boolean;
-  setQaOutcome: (outcome: DemoCheckoutOutcome) => void;
-  setKeepPendingOnCheck: (val: boolean) => void;
-  seedSampleLibraryForQa: () => void;
-  seedSampleWishlistForQa: () => void;
-  resetAllDemoData: () => void;
+  getOrderById: (id: string | undefined) => OrderRecord | undefined;
+  getActivePendingOrderForBook: (slug: string) => OrderRecord | undefined;
+  refreshAccountSnapshot: () => Promise<void>;
+  refreshBackendHealth: () => Promise<BackendHealthStatus>;
+  startCheckoutOrder: (slug: string) => Promise<CreateOrderSuccess | ApiErrorResult>;
+  verifyCheckoutPayment: (payload: {
+    orderId: string;
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  }) => Promise<VerifyPaymentSuccess | ApiErrorResult>;
+  cancelCheckoutOrder: (orderId: string, reason?: string) => Promise<boolean>;
+  reconcileCheckoutOrder: (orderId: string) => Promise<string | null>;
+  loadEntitledBookPages: (slug: string, signal?: AbortSignal) => Promise<ReaderPagesSuccess | ApiErrorResult>;
+  getProtectedDownloadUrl: (slug: string, signal?: AbortSignal) => Promise<DownloadUrlSuccess | ApiErrorResult>;
+  loadAdminOverview: (signal?: AbortSignal) => Promise<AdminOverviewSuccess | ApiErrorResult>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
-export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<PersistedState>(() => readInitialState());
-  const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
-  const [toast, setToast] = useState<ToastNotice | null>(null);
+function deriveDisplayName(user: User | null, profile: UserProfileRecord | null): string {
+  if (profile?.displayName) return profile.displayName;
+  const metaName =
+    (user?.user_metadata?.full_name as string | undefined) ||
+    (user?.user_metadata?.name as string | undefined);
+  if (metaName?.trim()) return metaName.trim();
+  if (user?.email) return user.email.split('@')[0];
+  return 'Reader';
+}
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota issues in restricted browsers
-    }
-  }, [state]);
+export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const supabase = useMemo(() => getSupabaseClient(), []);
+  const supabaseConfigured = isSupabaseConfigured();
+  const supabaseConfigError = getSupabaseConfigError();
+
+  const [authReady, setAuthReady] = useState<boolean>(!supabase);
+  const [isLoadingAccount, setIsLoadingAccount] = useState<boolean>(false);
+  const [session, setSession] = useState<Session | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfileRecord | null>(null);
+
+  const [catalogue, setCatalogue] = useState<BookItem[]>(BOOKS_CATALOGUE);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [entitlements, setEntitlements] = useState<Record<string, EntitlementRecord>>({});
+  const [wishlistSlugs, setWishlistSlugs] = useState<string[]>([]);
+  const [progressByBook, setProgressByBook] = useState<
+    Record<string, { lastPage: number; totalPages: number; updatedAtIso: string }>
+  >({});
+  const [bookmarksByBook, setBookmarksByBook] = useState<Record<string, number[]>>({});
+
+  const [backendHealth, setBackendHealth] = useState<BackendHealthStatus>({
+    ok: false,
+    supabaseConfigured: false,
+    razorpayConfigured: false,
+    webhookConfigured: false,
+    razorpayMode: 'unconfigured',
+  });
+  const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const toastIdRef = useRef(0);
+  const authEpochRef = useRef(0);
+  const activeUserIdRef = useRef<string | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
   const showToast = useCallback(
-    (message: string, actionLabel?: string, onAction?: () => void) => {
+    (msg: string, action?: { actionLabel: string; onAction: () => void }) => {
+      toastIdRef.current += 1;
       setToast({
-        id: Date.now(),
-        message,
-        actionLabel,
-        onAction,
+        id: toastIdRef.current,
+        message: msg,
+        actionLabel: action?.actionLabel,
+        onAction: action?.onAction,
       });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 3600);
     },
     [],
   );
 
   const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     setToast(null);
   }, []);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => {
-      setToast(null);
-    }, 5500);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
+  const clearAccountState = useCallback(() => {
+    fetchAbortRef.current?.abort();
+    fetchAbortRef.current = null;
+    activeUserIdRef.current = null;
+    setSession(null);
+    setAuthUser(null);
+    setProfile(null);
+    setOrders([]);
+    setEntitlements({});
+    setWishlistSlugs([]);
+    setProgressByBook({});
+    setBookmarksByBook({});
+    setIsLoadingAccount(false);
+  }, []);
 
-  const wishlistSlugs = useMemo(
-    () => (state.isSignedIn ? state.readerWishlist : state.guestWishlist),
-    [state.isSignedIn, state.readerWishlist, state.guestWishlist],
+  const loadSnapshotForUser = useCallback(
+    async (nextSession: Session) => {
+      if (!supabase) return;
+      const userId = nextSession.user.id;
+      const epoch = ++authEpochRef.current;
+
+      fetchAbortRef.current?.abort();
+      fetchAbortRef.current = new AbortController();
+
+      // Clear previous user state immediately when user UUID changes so zero stale flash occurs.
+      if (activeUserIdRef.current !== userId) {
+        setProfile(null);
+        setOrders([]);
+        setEntitlements({});
+        setWishlistSlugs([]);
+        setProgressByBook({});
+        setBookmarksByBook({});
+      }
+
+      activeUserIdRef.current = userId;
+      setSession(nextSession);
+      setAuthUser(nextSession.user);
+      setIsLoadingAccount(true);
+
+      try {
+        const snapshot = await fetchUserAccountSnapshot(supabase, userId);
+        if (authEpochRef.current !== epoch || activeUserIdRef.current !== userId) {
+          return;
+        }
+        setProfile(snapshot.profile);
+        setOrders(snapshot.orders);
+        setEntitlements(snapshot.entitlements);
+        setWishlistSlugs(snapshot.wishlistSlugs);
+        setProgressByBook(snapshot.progressByBook);
+        setBookmarksByBook(snapshot.bookmarksByBook);
+      } catch (err) {
+        if (authEpochRef.current !== epoch) return;
+        console.error('[store] failed hydrating user snapshot', err);
+      } finally {
+        if (authEpochRef.current === epoch) {
+          setIsLoadingAccount(false);
+          setAuthReady(true);
+        }
+      }
+    },
+    [supabase],
   );
 
-  const ownedSlugs = useMemo(() => {
-    if (!state.isSignedIn) return [];
-    const owned = new Set<string>();
-    for (const order of state.orders) {
-      if (order.status === 'confirmed') {
-        owned.add(order.bookSlug);
+  // Purge any legacy client-side demo storage on boot so old cached ownership/progress never lingers.
+  useEffect(() => {
+    try {
+      for (const key of LEGACY_LOCAL_STATE_KEYS) {
+        window.localStorage.removeItem(key);
+        window.sessionStorage.removeItem(key);
       }
+    } catch {
+      // Ignore storage access errors in private browsing environments.
     }
-    return Array.from(owned);
-  }, [state.isSignedIn, state.orders]);
+  }, []);
 
-  const isWishlisted = useCallback(
-    (slug: string) => wishlistSlugs.includes(slug),
-    [wishlistSlugs],
+  const refreshBackendHealth = useCallback(async (): Promise<BackendHealthStatus> => {
+    const health = await fetchBackendHealth();
+    setBackendHealth(health);
+    return health;
+  }, []);
+
+  // Load public books catalogue & health status cleanly.
+  useEffect(() => {
+    let active = true;
+    const ac = new AbortController();
+    fetchBackendHealth(ac.signal).then((health) => {
+      if (active) setBackendHealth(health);
+    });
+
+    if (supabase) {
+      fetchPublicBooks(supabase)
+        .then((rows) => {
+          if (active && rows && rows.length > 0) {
+            setCatalogue(rows);
+          }
+        })
+        .catch(() => {
+          // Retain built-in public catalogue metadata for promotional browse views if DB unreachable.
+        });
+    }
+
+    return () => {
+      active = false;
+      ac.abort();
+    };
+  }, [supabase]);
+
+  // Synchronize Supabase session, auth state changes, token refreshes, and cross-tab logouts.
+  useEffect(() => {
+    if (!supabase) {
+      clearAccountState();
+      setAuthReady(true);
+      return;
+    }
+
+    let mounted = true;
+
+    const initSession = async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (!mounted) return;
+        if (data.session) {
+          const userCheck = await supabase.auth.getUser(data.session.access_token);
+          if (!mounted) return;
+          if (userCheck.error || !userCheck.data.user) {
+            clearAccountState();
+            setAuthReady(true);
+            return;
+          }
+          await loadSnapshotForUser({
+            ...data.session,
+            user: userCheck.data.user,
+          });
+        } else {
+          clearAccountState();
+          setAuthReady(true);
+        }
+      } catch {
+        if (mounted) {
+          clearAccountState();
+          setAuthReady(true);
+        }
+      }
+    };
+
+    void initSession();
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!mounted) return;
+      if (event === 'SIGNED_OUT' || !nextSession) {
+        authEpochRef.current += 1;
+        clearAccountState();
+        setAuthReady(true);
+        return;
+      }
+
+      if (
+        event === 'SIGNED_IN' ||
+        event === 'TOKEN_REFRESHED' ||
+        event === 'USER_UPDATED' ||
+        event === 'PASSWORD_RECOVERY' ||
+        event === 'INITIAL_SESSION'
+      ) {
+        if (nextSession.user.id !== activeUserIdRef.current || event !== 'TOKEN_REFRESHED') {
+          void loadSnapshotForUser(nextSession);
+        } else {
+          setSession(nextSession);
+          setAuthUser(nextSession.user);
+        }
+      }
+    });
+
+    const onStorageSync = (e: StorageEvent) => {
+      if (!e.key || !e.key.includes('auth-token')) return;
+      if (!e.newValue) {
+        authEpochRef.current += 1;
+        clearAccountState();
+      } else {
+        supabase.auth.getSession().then(({ data }) => {
+          if (data.session && mounted) {
+            void loadSnapshotForUser(data.session);
+          }
+        });
+      }
+    };
+    window.addEventListener('storage', onStorageSync);
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+      window.removeEventListener('storage', onStorageSync);
+      fetchAbortRef.current?.abort();
+    };
+  }, [supabase, clearAccountState, loadSnapshotForUser]);
+
+  const getBookBySlug = useCallback(
+    (slug: string | undefined): BookItem | undefined => {
+      if (!slug) return undefined;
+      return catalogue.find((b) => b.slug === slug) ?? getStaticBookBySlug(slug);
+    },
+    [catalogue],
+  );
+
+  const resolveBookId = useCallback(
+    async (slug: string): Promise<string | null> => {
+      const fromCat = getBookBySlug(slug)?.id;
+      if (fromCat) return fromCat;
+      if (!supabase) return null;
+      const { data } = await supabase
+        .from('books')
+        .select('id')
+        .eq('slug', slug)
+        .maybeSingle();
+      return (data?.id as string | undefined) ?? null;
+    },
+    [getBookBySlug, supabase],
+  );
+
+  const getFreshAccessToken = useCallback(async (): Promise<string | null> => {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? session?.access_token ?? null;
+  }, [supabase, session?.access_token]);
+
+  const refreshAccountSnapshot = useCallback(async () => {
+    if (!supabase || !session?.user) return;
+    await loadSnapshotForUser(session);
+  }, [supabase, session, loadSnapshotForUser]);
+
+  const signInWithGoogle = useCallback(
+    async (returnTo?: string): Promise<{ error?: string }> => {
+      if (!supabase) {
+        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+      }
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: buildOAuthCallbackUrl(returnTo),
+          queryParams: {
+            prompt: 'select_account',
+          },
+        },
+      });
+      if (error) {
+        return { error: error.message };
+      }
+      return {};
+    },
+    [supabase, supabaseConfigError],
+  );
+
+  const signInWithPassword = useCallback(
+    async (email: string, password: string): Promise<{ error?: string }> => {
+      if (!supabase) {
+        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (error) {
+        return { error: error.message };
+      }
+      if (data.session) {
+        await loadSnapshotForUser(data.session);
+      }
+      return {};
+    },
+    [supabase, supabaseConfigError, loadSnapshotForUser],
+  );
+
+  const signUpWithEmail = useCallback(
+    async (params: {
+      email: string;
+      password: string;
+      displayName: string;
+      returnTo?: string;
+    }): Promise<{ error?: string; needsEmailVerification?: boolean }> => {
+      if (!supabase) {
+        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+      }
+      const cleanEmail = params.email.trim().toLowerCase();
+      const cleanName = params.displayName.trim();
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password: params.password,
+        options: {
+          emailRedirectTo: buildOAuthCallbackUrl(params.returnTo),
+          data: {
+            full_name: cleanName || cleanEmail.split('@')[0],
+          },
+        },
+      });
+      if (error) {
+        return { error: error.message };
+      }
+      if (data.session) {
+        await loadSnapshotForUser(data.session);
+        return { needsEmailVerification: false };
+      }
+      return { needsEmailVerification: true };
+    },
+    [supabase, supabaseConfigError, loadSnapshotForUser],
+  );
+
+  const requestPasswordReset = useCallback(
+    async (email: string): Promise<{ error?: string }> => {
+      if (!supabase) {
+        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: buildPasswordResetRedirectUrl(),
+      });
+      if (error) {
+        return { error: error.message };
+      }
+      return {};
+    },
+    [supabase, supabaseConfigError],
+  );
+
+  const updatePassword = useCallback(
+    async (newPassword: string): Promise<{ error?: string }> => {
+      if (!supabase) {
+        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+      }
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        return { error: error.message };
+      }
+      showToast('Password updated cleanly');
+      return {};
+    },
+    [supabase, supabaseConfigError, showToast],
+  );
+
+  const completeAuthCallback = useCallback(
+    async (
+      search: string,
+      hash: string,
+    ): Promise<{ returnTo: string; isRecovery: boolean; error?: string }> => {
+      const searchParams = new URLSearchParams(search);
+      const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+      const rawNext = searchParams.get('next') || searchParams.get('returnTo');
+      const returnTo = sanitizeReturnTo(rawNext, '/my-books');
+      const isRecovery =
+        returnTo === '/auth/reset-password' ||
+        searchParams.get('type') === 'recovery' ||
+        hashParams.get('type') === 'recovery';
+
+      const oauthErr =
+        searchParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error_description') ||
+        hashParams.get('error');
+      if (oauthErr) {
+        const lower = oauthErr.toLowerCase();
+        return {
+          returnTo,
+          isRecovery,
+          error:
+            lower.includes('access_denied') || lower.includes('denied')
+              ? 'Google sign-in consent was cancelled. No account session was created.'
+              : oauthErr,
+        };
+      }
+
+      if (!supabase) {
+        return {
+          returnTo,
+          isRecovery,
+          error: supabaseConfigError || 'Supabase authentication is not configured yet.',
+        };
+      }
+
+      const code = searchParams.get('code');
+      const tokenHash = searchParams.get('token_hash');
+      const otpType = searchParams.get('type') as
+        | 'signup'
+        | 'recovery'
+        | 'email'
+        | 'invite'
+        | 'email_change'
+        | null;
+
+      if (code) {
+        const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+        if (error) {
+          return { returnTo, isRecovery, error: error.message };
+        }
+        if (data.session) {
+          await loadSnapshotForUser(data.session);
+        }
+        return { returnTo, isRecovery };
+      }
+
+      if (tokenHash && otpType) {
+        const { data, error } = await supabase.auth.verifyOtp({
+          token_hash: tokenHash,
+          type: otpType,
+        });
+        if (error) {
+          return { returnTo, isRecovery, error: error.message };
+        }
+        if (data.session) {
+          await loadSnapshotForUser(data.session);
+        }
+        return { returnTo, isRecovery };
+      }
+
+      const { data } = await supabase.auth.getSession();
+      if (data.session) {
+        await loadSnapshotForUser(data.session);
+        return { returnTo, isRecovery };
+      }
+
+      return {
+        returnTo,
+        isRecovery,
+        error: 'Authorization callback did not return a valid session.',
+      };
+    },
+    [supabase, supabaseConfigError, loadSnapshotForUser],
+  );
+
+  const signOut = useCallback(async () => {
+    authEpochRef.current += 1;
+    clearAccountState();
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => {});
+    }
+    showToast('Signed out cleanly');
+  }, [supabase, clearAccountState, showToast]);
+
+  const ownedSlugs = useMemo(
+    () =>
+      Object.values(entitlements)
+        .filter((e) => e.status === 'active' && !e.revokedAtIso)
+        .map((e) => e.bookSlug),
+    [entitlements],
   );
 
   const isBookOwned = useCallback(
-    (slug: string) => ownedSlugs.includes(slug),
-    [ownedSlugs],
-  );
-
-  const getActivePendingOrderForBook = useCallback(
-    (slug: string) =>
-      state.orders.find((o) => o.bookSlug === slug && o.status === 'pending'),
-    [state.orders],
-  );
-
-  const getOrderById = useCallback(
-    (id: string | undefined) => (id ? state.orders.find((o) => o.id === id) : undefined),
-    [state.orders],
-  );
-
-  const restoreWishlistSlug = useCallback((slug: string, signedInSnapshot: boolean) => {
-    setState((prev) => {
-      const targetKey = signedInSnapshot ? 'readerWishlist' : 'guestWishlist';
-      const existing = prev[targetKey];
-      if (existing.includes(slug)) return prev;
-      return {
-        ...prev,
-        [targetKey]: [slug, ...existing],
-      };
-    });
-  }, []);
-
-  const removeFromWishlist = useCallback(
-    (slug: string) => {
-      const book = getBookBySlug(slug);
-      const signedInAtAction = state.isSignedIn;
-      setState((prev) => ({
-        ...prev,
-        guestWishlist: prev.isSignedIn
-          ? prev.guestWishlist
-          : prev.guestWishlist.filter((s) => s !== slug),
-        readerWishlist: prev.isSignedIn
-          ? prev.readerWishlist.filter((s) => s !== slug)
-          : prev.readerWishlist,
-      }));
-      showToast(
-        `Removed "${book?.title ?? slug}" from wishlist`,
-        'Undo',
-        () => restoreWishlistSlug(slug, signedInAtAction),
-      );
+    (slug: string): boolean => {
+      if (!authUser) return false;
+      const ent = entitlements[slug];
+      return Boolean(ent && ent.status === 'active' && !ent.revokedAtIso);
     },
-    [state.isSignedIn, showToast, restoreWishlistSlug],
+    [authUser, entitlements],
+  );
+
+  const isWishlisted = useCallback(
+    (slug: string): boolean => {
+      if (!authUser) return false;
+      return wishlistSlugs.includes(slug);
+    },
+    [authUser, wishlistSlugs],
   );
 
   const toggleWishlist = useCallback(
-    (slug: string) => {
-      const currentlySaved = wishlistSlugs.includes(slug);
-      const book = getBookBySlug(slug);
-      if (currentlySaved) {
-        removeFromWishlist(slug);
+    async (slug: string) => {
+      if (!supabase || !authUser) {
+        showToast('Sign in to save books to your wishlist');
         return;
       }
-      setState((prev) => {
-        const key = prev.isSignedIn ? 'readerWishlist' : 'guestWishlist';
-        if (prev[key].includes(slug)) return prev;
-        return {
-          ...prev,
-          [key]: [...prev[key], slug],
-        };
-      });
-      showToast(`Saved "${book?.title ?? slug}" to wishlist`);
-    },
-    [wishlistSlugs, removeFromWishlist, showToast],
-  );
-
-  const signInDemoReader = useCallback(() => {
-    if (!IS_DEMO_MODE) return;
-    setState((prev) => {
-      // Merge guest wishlist into reader wishlist once without duplicates
-      const mergedWishlist = prev.guestMergedIntoReader
-        ? prev.readerWishlist
-        : Array.from(new Set([...prev.readerWishlist, ...prev.guestWishlist]));
-      return {
-        ...prev,
-        isSignedIn: true,
-        authProvider: 'demo',
-        readerId: 'demo-reader',
-        readerName: 'Demo Reader',
-        readerEmail: null,
-        readerAvatarUrl: null,
-        readerWishlist: mergedWishlist,
-        guestMergedIntoReader: true,
-      };
-    });
-    showToast('Signed in as Demo Reader');
-  }, [showToast]);
-
-  const signInWithGoogle = useCallback(
-    (profile: GoogleUserProfile) => {
-      setState((prev) => {
-        const mergedWishlist = prev.guestMergedIntoReader
-          ? prev.readerWishlist
-          : Array.from(new Set([...prev.readerWishlist, ...prev.guestWishlist]));
-        return {
-          ...prev,
-          isSignedIn: true,
-          authProvider: 'google',
-          readerId: `google:${profile.sub}`,
-          readerName: profile.name,
-          readerEmail: profile.email,
-          readerAvatarUrl: profile.picture ?? null,
-          readerWishlist: mergedWishlist,
-          guestMergedIntoReader: true,
-        };
-      });
-      showToast(`Signed in with Google (${profile.name})`);
-    },
-    [showToast],
-  );
-
-  const signOutDemoReader = useCallback(() => {
-    revokeGoogleOAuthSession();
-    setState((prev) => ({
-      ...prev,
-      isSignedIn: false,
-      authProvider: null,
-      readerId: 'demo-reader',
-      readerName: 'Demo Reader',
-      readerEmail: null,
-      readerAvatarUrl: null,
-    }));
-    showToast('Signed out');
-  }, [showToast]);
-
-  const simulateCheckout = useCallback(
-    async (bookSlug: string, overrideOutcome?: DemoCheckoutOutcome) => {
-      if (!IS_DEMO_MODE) {
-        return { status: 'failed' as OrderStatus };
-      }
-      if (isProcessingCheckout) {
-        return { status: 'loading' as OrderStatus };
-      }
-      const book = getBookBySlug(bookSlug);
-      if (!book || book.availability !== 'available' || book.pricePaise === null) {
-        showToast('This title is not available for checkout.');
-        return { status: 'failed' as OrderStatus };
-      }
-      if (ownedSlugs.includes(bookSlug)) {
-        return { status: 'confirmed' as OrderStatus };
-      }
-      const existingPending = state.orders.find(
-        (o) => o.bookSlug === bookSlug && o.status === 'pending',
-      );
-      if (existingPending) {
-        return { status: 'pending' as OrderStatus, orderId: existingPending.id };
+      const book = getBookBySlug(slug);
+      const bookId = await resolveBookId(slug);
+      if (!bookId) {
+        showToast('Book record unavailable in database yet.');
+        return;
       }
 
-      const outcome = overrideOutcome ?? state.qaOutcome;
-      setIsProcessingCheckout(true);
-
-      const delayMs = outcome === 'loading' ? 1400 : 380;
-      await new Promise((resolve) => window.setTimeout(resolve, delayMs));
-
-      if (outcome === 'cancelled') {
-        setIsProcessingCheckout(false);
-        showToast('Payment cancelled · No money was charged.');
-        return { status: 'cancelled' as OrderStatus };
-      }
-
-      const finalStatus: OrderStatus =
-        outcome === 'loading' ? 'confirmed' : outcome;
-      const numericSuffix = 1049 + state.orders.length;
-      const orderId = `DEMO-${numericSuffix}`;
-      const newOrder: OrderRecord = {
-        id: orderId,
-        bookSlug: book.slug,
-        bookTitle: book.title,
-        amountPaise: book.pricePaise,
-        createdAtIso: new Date().toISOString(),
-        status: finalStatus,
-        providerLabel: 'Demo checkout · No money charged',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        orders: [newOrder, ...prev.orders],
-      }));
-      setIsProcessingCheckout(false);
-
-      if (finalStatus === 'confirmed') {
-        showToast(
-          `Demo order #${numericSuffix} confirmed (${formatInrFromPaise(book.pricePaise)})`,
-        );
-      } else if (finalStatus === 'pending') {
-        showToast(`Order #${numericSuffix} is awaiting confirmation.`);
-      } else if (finalStatus === 'failed') {
-        showToast('Demo payment did not complete. No money was charged.');
-      }
-
-      return { status: finalStatus, orderId };
-    },
-    [isProcessingCheckout, ownedSlugs, state.orders, state.qaOutcome, showToast],
-  );
-
-  const checkPendingOrderStatus = useCallback(
-    async (orderId: string): Promise<OrderStatus> => {
-      if (!IS_DEMO_MODE) return 'pending';
-      await new Promise((resolve) => window.setTimeout(resolve, 350));
-      const target = state.orders.find((o) => o.id === orderId);
-      if (!target) return 'pending';
-      const nextStatus: OrderStatus =
-        target.status === 'pending' && !state.keepPendingOnCheck
-          ? 'confirmed'
-          : target.status;
-      if (nextStatus !== target.status) {
-        setState((prev) => ({
-          ...prev,
-          orders: prev.orders.map((order) =>
-            order.id === orderId ? { ...order, status: nextStatus } : order,
-          ),
-        }));
-      }
-      if (nextStatus === 'confirmed') {
-        showToast('Payment confirmed! Book unlocked in My Books.');
+      const currentlySaved = wishlistSlugs.includes(slug);
+      if (currentlySaved) {
+        setWishlistSlugs((prev) => prev.filter((s) => s !== slug));
+        const { error } = await supabase
+          .from('wishlists')
+          .delete()
+          .eq('user_id', authUser.id)
+          .eq('book_id', bookId);
+        if (error) {
+          setWishlistSlugs((prev) => (prev.includes(slug) ? prev : [slug, ...prev]));
+          showToast('Unable to remove from wishlist right now.');
+          return;
+        }
+        showToast(`Removed "${book?.title ?? slug}" from wishlist`);
       } else {
-        showToast('Still pending verification.');
+        setWishlistSlugs((prev) => [slug, ...prev.filter((s) => s !== slug)]);
+        const { error } = await supabase.from('wishlists').insert({
+          user_id: authUser.id,
+          book_id: bookId,
+        });
+        if (error) {
+          setWishlistSlugs((prev) => prev.filter((s) => s !== slug));
+          showToast('Unable to save to wishlist right now.');
+          return;
+        }
+        showToast(`Saved "${book?.title ?? slug}" to wishlist`);
       }
-      return nextStatus;
     },
-    [state.orders, state.keepPendingOnCheck, showToast],
-  );
-
-  const refundOrder = useCallback(
-    (orderId: string) => {
-      setState((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId ? { ...o, status: 'refunded' } : o,
-        ),
-      }));
-      showToast(`Demo order ${orderId} marked refunded · Access revoked.`);
-    },
-    [showToast],
+    [supabase, authUser, getBookBySlug, resolveBookId, wishlistSlugs, showToast],
   );
 
   const getReadingProgress = useCallback(
-    (slug: string): ReadingProgressRecord => {
-      const key = `${state.readerId}:${slug}`;
-      return (
-        state.progressByBook[key] ?? {
-          lastPage: 1,
-          bookmarks: [],
-          updatedAtIso: '',
-        }
-      );
+    (slug: string): BookReadingProgress => {
+      if (!authUser) {
+        return { lastPage: 1, bookmarks: [], updatedAtIso: '' };
+      }
+      const prog = progressByBook[slug];
+      const marks = bookmarksByBook[slug] ?? [];
+      return {
+        lastPage: prog?.lastPage ?? 1,
+        bookmarks: marks,
+        updatedAtIso: prog?.updatedAtIso ?? '',
+      };
     },
-    [state.readerId, state.progressByBook],
+    [authUser, progressByBook, bookmarksByBook],
   );
 
-  const setLastReadPage = useCallback((slug: string, page: number) => {
-    const book = getBookBySlug(slug);
-    const max = book?.totalPages ?? 10;
-    const clamped = Math.max(1, Math.min(max, Math.floor(page)));
-    setState((prev) => {
-      const key = `${prev.readerId}:${slug}`;
-      const existing = prev.progressByBook[key] ?? {
-        lastPage: 1,
-        bookmarks: [],
-        updatedAtIso: '',
-      };
-      if (existing.lastPage === clamped && existing.updatedAtIso) return prev;
-      return {
-        ...prev,
-        progressByBook: {
-          ...prev.progressByBook,
-          [key]: {
-            ...existing,
-            lastPage: clamped,
-            updatedAtIso: new Date().toISOString(),
-          },
-        },
-      };
-    });
-  }, []);
+  const setLastReadPage = useCallback(
+    async (slug: string, page: number) => {
+      if (!supabase || !authUser || !isBookOwned(slug)) return;
+      const book = getBookBySlug(slug);
+      const totalPages = book?.totalPages || 10;
+      const safePage = Math.max(1, Math.min(totalPages, page));
+      const nowIso = new Date().toISOString();
 
-  const togglePageBookmark = useCallback(
-    (slug: string, page: number) => {
-      const key = `${state.readerId}:${slug}`;
-      const existing = state.progressByBook[key]?.bookmarks ?? [];
-      const already = existing.includes(page);
-      setState((prev) => {
-        const current = prev.progressByBook[key] ?? {
-          lastPage: page,
-          bookmarks: [],
-          updatedAtIso: new Date().toISOString(),
-        };
-        const nextBookmarks = already
-          ? current.bookmarks.filter((p) => p !== page)
-          : [...current.bookmarks, page].sort((a, b) => a - b);
-        return {
-          ...prev,
-          progressByBook: {
-            ...prev.progressByBook,
-            [key]: {
-              ...current,
-              bookmarks: nextBookmarks,
-              updatedAtIso: new Date().toISOString(),
-            },
-          },
-        };
-      });
-      showToast(
-        already
-          ? `Removed bookmark on page ${page}`
-          : `Bookmarked reading page ${page}`,
+      setProgressByBook((prev) => ({
+        ...prev,
+        [slug]: { lastPage: safePage, totalPages, updatedAtIso: nowIso },
+      }));
+
+      const bookId = await resolveBookId(slug);
+      if (!bookId) return;
+
+      const { error } = await supabase.from('reading_progress').upsert(
+        {
+          user_id: authUser.id,
+          book_id: bookId,
+          last_page: safePage,
+          completed_at: safePage >= totalPages ? nowIso : null,
+        },
+        { onConflict: 'user_id,book_id' },
       );
+
+      if (error) {
+        console.error('[store] failed updating reading_progress', error.message);
+      }
     },
-    [state.readerId, state.progressByBook, showToast],
+    [supabase, authUser, isBookOwned, getBookBySlug, resolveBookId],
+  );
+
+  const resetReadingProgress = useCallback(
+    async (slug: string) => {
+      await setLastReadPage(slug, 1);
+    },
+    [setLastReadPage],
   );
 
   const isPageBookmarked = useCallback(
-    (slug: string, page: number) => {
-      const key = `${state.readerId}:${slug}`;
-      return state.progressByBook[key]?.bookmarks.includes(page) ?? false;
+    (slug: string, page: number): boolean => {
+      if (!authUser) return false;
+      return (bookmarksByBook[slug] ?? []).includes(page);
     },
-    [state.readerId, state.progressByBook],
+    [authUser, bookmarksByBook],
   );
 
-  const setQaOutcome = useCallback((qaOutcome: DemoCheckoutOutcome) => {
-    setState((prev) => ({ ...prev, qaOutcome }));
-  }, []);
+  const togglePageBookmark = useCallback(
+    async (slug: string, page: number) => {
+      if (!supabase || !authUser || !isBookOwned(slug)) {
+        showToast('Purchase this edition to save personal page bookmarks.');
+        return;
+      }
 
-  const setKeepPendingOnCheck = useCallback((keepPendingOnCheck: boolean) => {
-    setState((prev) => ({ ...prev, keepPendingOnCheck }));
-  }, []);
+      const bookId = await resolveBookId(slug);
+      if (!bookId) return;
 
-  const seedSampleLibraryForQa = useCallback(() => {
-    if (!IS_DEMO_MODE) return;
-    setState((prev) => ({
-      ...prev,
-      isSignedIn: true,
-      orders: [
-        {
-          id: 'DEMO-1049',
-          bookSlug: 'samudra-ke-us-paar',
-          bookTitle: 'Samudra Ke Us Paar',
-          amountPaise: 4900,
-          createdAtIso: new Date().toISOString(),
-          status: 'confirmed',
-          providerLabel: 'Demo order · Sample preset',
-        },
-      ],
-      readerWishlist: Array.from(
-        new Set([...prev.readerWishlist, 'little-krishna', 'arjuns-aim']),
-      ),
-      progressByBook: {
-        ...prev.progressByBook,
-        [`${prev.readerId}:samudra-ke-us-paar`]: {
-          lastPage: 3,
-          bookmarks: [3],
-          updatedAtIso: new Date().toISOString(),
-        },
-      },
-    }));
-    showToast('Seeded demo reader library at page 3 of 10');
-  }, [showToast]);
+      const currentMarks = bookmarksByBook[slug] ?? [];
+      const exists = currentMarks.includes(page);
 
-  const seedSampleWishlistForQa = useCallback(() => {
-    if (!IS_DEMO_MODE) return;
-    setState((prev) => {
-      const key = prev.isSignedIn ? 'readerWishlist' : 'guestWishlist';
-      return {
-        ...prev,
-        [key]: ['samudra-ke-us-paar', 'little-krishna'],
-      };
-    });
-    showToast('Seeded sample wishlist items');
-  }, [showToast]);
+      if (exists) {
+        setBookmarksByBook((prev) => ({
+          ...prev,
+          [slug]: (prev[slug] ?? []).filter((p) => p !== page),
+        }));
+        const { error } = await supabase
+          .from('bookmarks')
+          .delete()
+          .eq('user_id', authUser.id)
+          .eq('book_id', bookId)
+          .eq('page_number', page);
+        if (error) {
+          setBookmarksByBook((prev) => ({
+            ...prev,
+            [slug]: Array.from(new Set([...(prev[slug] ?? []), page])).sort((a, b) => a - b),
+          }));
+          showToast('Could not remove bookmark.');
+          return;
+        }
+        showToast(`Removed bookmark on page ${page}`);
+      } else {
+        setBookmarksByBook((prev) => ({
+          ...prev,
+          [slug]: Array.from(new Set([...(prev[slug] ?? []), page])).sort((a, b) => a - b),
+        }));
+        const { error } = await supabase.from('bookmarks').insert({
+          user_id: authUser.id,
+          book_id: bookId,
+          page_number: page,
+        });
+        if (error) {
+          setBookmarksByBook((prev) => ({
+            ...prev,
+            [slug]: (prev[slug] ?? []).filter((p) => p !== page),
+          }));
+          showToast('Could not save bookmark.');
+          return;
+        }
+        showToast(`Bookmarked page ${page}`);
+      }
+    },
+    [supabase, authUser, isBookOwned, resolveBookId, bookmarksByBook, showToast],
+  );
 
-  const resetAllDemoData = useCallback(() => {
-    revokeGoogleOAuthSession();
-    setState(DEFAULT_PERSISTED_STATE);
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // noop
-    }
-    showToast('Reset all demo storefront data');
-  }, [showToast]);
+  const getOrderById = useCallback(
+    (id: string | undefined): OrderRecord | undefined => {
+      if (!id || !authUser) return undefined;
+      return orders.find((o) => o.id === id);
+    },
+    [authUser, orders],
+  );
+
+  const getActivePendingOrderForBook = useCallback(
+    (slug: string): OrderRecord | undefined => {
+      if (!authUser) return undefined;
+      return orders.find((o) => o.bookSlug === slug && o.status === 'pending');
+    },
+    [authUser, orders],
+  );
+
+  const startCheckoutOrder = useCallback(
+    async (slug: string): Promise<CreateOrderSuccess | ApiErrorResult> => {
+      const token = await getFreshAccessToken();
+      if (!token) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Please sign in before continuing to checkout.',
+        };
+      }
+      setIsProcessingCheckout(true);
+      try {
+        const res = await apiCreateOrder(token, slug);
+        if (res.ok) {
+          await refreshAccountSnapshot();
+        }
+        return res;
+      } finally {
+        setIsProcessingCheckout(false);
+      }
+    },
+    [getFreshAccessToken, refreshAccountSnapshot],
+  );
+
+  const verifyCheckoutPayment = useCallback(
+    async (payload: {
+      orderId: string;
+      razorpay_order_id: string;
+      razorpay_payment_id: string;
+      razorpay_signature: string;
+    }): Promise<VerifyPaymentSuccess | ApiErrorResult> => {
+      const token = await getFreshAccessToken();
+      if (!token) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Session expired. Sign in again to verify payment.',
+        };
+      }
+      setIsProcessingCheckout(true);
+      try {
+        const res = await apiVerifyPayment(token, payload);
+        await refreshAccountSnapshot();
+        return res;
+      } finally {
+        setIsProcessingCheckout(false);
+      }
+    },
+    [getFreshAccessToken, refreshAccountSnapshot],
+  );
+
+  const cancelCheckoutOrder = useCallback(
+    async (orderId: string, reason?: string): Promise<boolean> => {
+      const token = await getFreshAccessToken();
+      if (!token) return false;
+      const res = await apiCancelOrder(token, orderId, reason);
+      await refreshAccountSnapshot();
+      return res.ok;
+    },
+    [getFreshAccessToken, refreshAccountSnapshot],
+  );
+
+  const reconcileCheckoutOrder = useCallback(
+    async (orderId: string): Promise<string | null> => {
+      const token = await getFreshAccessToken();
+      if (!token) return null;
+      const res = await apiReconcileOrder(token, orderId);
+      await refreshAccountSnapshot();
+      if (res.ok) {
+        showToast(
+          res.status === 'paid'
+            ? 'Payment confirmed and unlocked'
+            : `Order status: ${res.status}`,
+        );
+        return res.status;
+      }
+      showToast(res.message);
+      return null;
+    },
+    [getFreshAccessToken, refreshAccountSnapshot, showToast],
+  );
+
+  const loadEntitledBookPages = useCallback(
+    async (slug: string, signal?: AbortSignal): Promise<ReaderPagesSuccess | ApiErrorResult> => {
+      const token = await getFreshAccessToken();
+      if (!token) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Sign in required to read full story pages.',
+        };
+      }
+      return apiFetchReaderPages(token, slug, signal);
+    },
+    [getFreshAccessToken],
+  );
+
+  const getProtectedDownloadUrl = useCallback(
+    async (slug: string, signal?: AbortSignal): Promise<DownloadUrlSuccess | ApiErrorResult> => {
+      const token = await getFreshAccessToken();
+      if (!token) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Sign in required to download your purchased eBook.',
+        };
+      }
+      return apiFetchDownloadUrl(token, slug, signal);
+    },
+    [getFreshAccessToken],
+  );
+
+  const loadAdminOverview = useCallback(
+    async (signal?: AbortSignal): Promise<AdminOverviewSuccess | ApiErrorResult> => {
+      const token = await getFreshAccessToken();
+      if (!token) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Admin sign in required.',
+        };
+      }
+      return apiFetchAdminOverview(token, signal);
+    },
+    [getFreshAccessToken],
+  );
 
   const value = useMemo<StoreContextValue>(
     () => ({
-      isSignedIn: state.isSignedIn,
-      authProvider: state.authProvider,
-      readerName: state.readerName,
-      readerEmail: state.readerEmail,
-      readerAvatarUrl: state.readerAvatarUrl,
-      wishlistSlugs,
-      orders: state.orders,
+      authReady,
+      isLoadingAccount,
+      isSignedIn: Boolean(authUser),
+      userId: authUser?.id ?? null,
+      readerName: deriveDisplayName(authUser, profile),
+      readerEmail: authUser?.email ?? null,
+      readerAvatarUrl:
+        profile?.avatarUrl ?? (authUser?.user_metadata?.avatar_url as string | undefined) ?? null,
+      accountRole: profile?.role ?? 'reader',
+      supabaseConfigured,
+      supabaseConfigError,
+      backendHealth,
+      catalogue,
+      getBookBySlug,
       ownedSlugs,
-      isProcessingCheckout,
-      qaOutcome: state.qaOutcome,
-      keepPendingOnCheck: state.keepPendingOnCheck,
+      wishlistSlugs,
+      orders,
+      entitlements,
       toast,
-      dismissToast,
+      isProcessingCheckout,
       showToast,
+      dismissToast,
+      signInWithGoogle,
+      signInWithPassword,
+      signUpWithEmail,
+      requestPasswordReset,
+      updatePassword,
+      completeAuthCallback,
+      signOut,
+      isBookOwned,
       isWishlisted,
       toggleWishlist,
-      removeFromWishlist,
-      isBookOwned,
-      getActivePendingOrderForBook,
-      getOrderById,
-      signInDemoReader,
-      signInWithGoogle,
-      signOutDemoReader,
-      simulateCheckout,
-      checkPendingOrderStatus,
-      refundOrder,
       getReadingProgress,
       setLastReadPage,
+      resetReadingProgress,
       togglePageBookmark,
       isPageBookmarked,
-      setQaOutcome,
-      setKeepPendingOnCheck,
-      seedSampleLibraryForQa,
-      seedSampleWishlistForQa,
-      resetAllDemoData,
+      getOrderById,
+      getActivePendingOrderForBook,
+      refreshAccountSnapshot,
+      refreshBackendHealth,
+      startCheckoutOrder,
+      verifyCheckoutPayment,
+      cancelCheckoutOrder,
+      reconcileCheckoutOrder,
+      loadEntitledBookPages,
+      getProtectedDownloadUrl,
+      loadAdminOverview,
     }),
     [
-      state.isSignedIn,
-      state.authProvider,
-      state.readerName,
-      state.readerEmail,
-      state.readerAvatarUrl,
-      state.orders,
-      state.qaOutcome,
-      state.keepPendingOnCheck,
-      wishlistSlugs,
+      authReady,
+      isLoadingAccount,
+      authUser,
+      profile,
+      supabaseConfigured,
+      supabaseConfigError,
+      backendHealth,
+      catalogue,
+      getBookBySlug,
       ownedSlugs,
-      isProcessingCheckout,
+      wishlistSlugs,
+      orders,
+      entitlements,
       toast,
-      dismissToast,
+      isProcessingCheckout,
       showToast,
+      dismissToast,
+      signInWithGoogle,
+      signInWithPassword,
+      signUpWithEmail,
+      requestPasswordReset,
+      updatePassword,
+      completeAuthCallback,
+      signOut,
+      isBookOwned,
       isWishlisted,
       toggleWishlist,
-      removeFromWishlist,
-      isBookOwned,
-      getActivePendingOrderForBook,
-      getOrderById,
-      signInDemoReader,
-      signInWithGoogle,
-      signOutDemoReader,
-      simulateCheckout,
-      checkPendingOrderStatus,
-      refundOrder,
       getReadingProgress,
       setLastReadPage,
+      resetReadingProgress,
       togglePageBookmark,
       isPageBookmarked,
-      setQaOutcome,
-      setKeepPendingOnCheck,
-      seedSampleLibraryForQa,
-      seedSampleWishlistForQa,
-      resetAllDemoData,
+      getOrderById,
+      getActivePendingOrderForBook,
+      refreshAccountSnapshot,
+      refreshBackendHealth,
+      startCheckoutOrder,
+      verifyCheckoutPayment,
+      cancelCheckoutOrder,
+      reconcileCheckoutOrder,
+      loadEntitledBookPages,
+      getProtectedDownloadUrl,
+      loadAdminOverview,
     ],
   );
 

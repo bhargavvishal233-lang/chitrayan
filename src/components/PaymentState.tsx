@@ -51,7 +51,7 @@ const STATE_ART: Record<PaymentVisualState, { src: string; alt: string }> = {
   },
   refunded: {
     src: '/art/state-pending-hourglass.webp',
-    alt: 'Sketchbook hourglass representing a refunded demo order',
+    alt: 'Sketchbook hourglass representing a refunded order',
   },
   loading: {
     src: '/art/state-pending-hourglass.webp',

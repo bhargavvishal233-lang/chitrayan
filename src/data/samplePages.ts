@@ -7,12 +7,11 @@ export interface StorySpreadPage {
   mobileImage?: string;
   vignetteImage?: string;
   alt: string;
-  isDemoSample?: boolean;
 }
 
 /**
- * Publicly accessible sample pages (1–3) for Samudra Ke Us Paar (10 pages total).
- * Never contains locked pages 4–10.
+ * Publicly accessible free sample pages (1–3) for Samudra Ke Us Paar (10 pages total).
+ * Protected pages (4–10) never appear in client bundles and require verified backend access.
  */
 export const SAMUDRA_SAMPLE_PAGES: StorySpreadPage[] = [
   {
@@ -24,7 +23,6 @@ export const SAMUDRA_SAMPLE_PAGES: StorySpreadPage[] = [
     image: '/art/library-shoreline-hanuman.webp',
     mobileImage: '/art/library-shoreline-hanuman.webp',
     alt: 'Hanuman seated peacefully on coastal rocks gazing across blue ocean waves',
-    isDemoSample: true,
   },
   {
     pageNumber: 2,
@@ -36,7 +34,6 @@ export const SAMUDRA_SAMPLE_PAGES: StorySpreadPage[] = [
     mobileImage: '/art/hero-jamvant-hanuman-mobile.webp',
     vignetteImage: '/art/reader-vignette-waves.webp',
     alt: 'Elder Jamvant gesturing gently while speaking to a listening Hanuman on coastal rocks',
-    isDemoSample: true,
   },
   {
     pageNumber: 3,
@@ -46,6 +43,5 @@ export const SAMUDRA_SAMPLE_PAGES: StorySpreadPage[] = [
     image: '/art/preview-bal-hanuman-sun.webp',
     mobileImage: '/art/reader-mobile-sun-hanuman.webp',
     alt: 'Young Hanuman flying joyfully into sunlit clouds reaching toward the radiant golden sun',
-    isDemoSample: true,
   },
 ];

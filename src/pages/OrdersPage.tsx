@@ -1,6 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { getBookBySlug } from '../data/books';
+import { Link, Navigate } from 'react-router-dom';
 import { formatInrFromPaise } from '../utils/currency';
 import { type OrderRecord, useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
@@ -51,6 +50,13 @@ function renderOrderBadge(status: OrderRecord['status']) {
           <span>Refunded</span>
         </span>
       );
+    case 'disputed':
+      return (
+        <span className="order-badge order-badge--failed">
+          <IconClose size={15} />
+          <span>Disputed</span>
+        </span>
+      );
     default:
       return (
         <span className="order-badge order-badge--cancelled">
@@ -61,7 +67,7 @@ function renderOrderBadge(status: OrderRecord['status']) {
 }
 
 export const OrdersPage: React.FC = () => {
-  const { orders, showToast } = useStore();
+  const { authReady, isSignedIn, orders, getBookBySlug, showToast } = useStore();
 
   usePageMeta({
     title: 'Orders & Help — Chitrayan · चित्रायन',
@@ -69,12 +75,16 @@ export const OrdersPage: React.FC = () => {
     noIndex: true,
   });
 
-  const handleCopyOrderId = async (orderId: string) => {
+  if (authReady && !isSignedIn) {
+    return <Navigate to="/sign-in?returnTo=%2Forders" replace />;
+  }
+
+  const handleCopyOrderId = async (orderRef: string) => {
     try {
-      await navigator.clipboard.writeText(orderId);
-      showToast(`Copied order reference ${orderId}`);
+      await navigator.clipboard.writeText(orderRef);
+      showToast(`Copied order reference ${orderRef}`);
     } catch {
-      showToast(`Order reference: ${orderId}`);
+      showToast(`Order reference: ${orderRef}`);
     }
   };
 
@@ -95,9 +105,9 @@ export const OrdersPage: React.FC = () => {
       title: 'Finding downloads',
       content: (
         <p>
-          In this Stage 1–5 frontend demo, protected book PDFs are kept out of the client
-          bundle. Selecting <strong>Download PDF</strong> in My Books explains the demo
-          limitation and opens the online reader instead.
+          Protected PDF editions live in private cloud storage and are served through
+          short-lived signed download links only when your signed-in account holds an
+          active purchase entitlement.
         </p>
       ),
     },
@@ -128,8 +138,9 @@ export const OrdersPage: React.FC = () => {
       title: 'Refunds',
       content: (
         <p>
-          Digital eBooks are delivered immediately once confirmed. Draft refund policy
-          details are available on the <Link to="/refunds">Refunds policy page</Link>.
+          When a refund or chargeback webhook is processed, the corresponding reading
+          entitlement is revoked automatically. Details are available on the{' '}
+          <Link to="/refunds">Refunds policy page</Link>.
         </p>
       ),
     },
@@ -138,8 +149,9 @@ export const OrdersPage: React.FC = () => {
       title: 'Privacy',
       content: (
         <p>
-          Demo reader progress and wishlist preferences stay in your browser only. Read
-          our draft notice on the <Link to="/privacy">Privacy page</Link>.
+          Orders, wishlists, bookmarks, and reading progress are stored privately per
+          authenticated user ID under Postgres Row Level Security. Read more on the{' '}
+          <Link to="/privacy">Privacy page</Link>.
         </p>
       ),
     },
@@ -149,13 +161,13 @@ export const OrdersPage: React.FC = () => {
       content: (
         <p>
           All Chitrayan artwork and Hindi stories are for personal reading. Review the
-          draft terms on the <Link to="/terms">Terms page</Link>.
+          terms on the <Link to="/terms">Terms page</Link>.
         </p>
       ),
     },
   ];
 
-  const latestOrderId = orders[0]?.id;
+  const latestOrderId = orders[0]?.receipt || orders[0]?.id;
 
   return (
     <div className="orders-page">
@@ -182,7 +194,6 @@ export const OrdersPage: React.FC = () => {
           </div>
 
           <div className="orders-layout">
-            {/* Left column: Orders panel (Board 11) */}
             <PaperSurface as="section" variant="raised" className="orders-panel">
               <BotanicalCorner className="orders-panel__corner-tl" />
               <div className="orders-panel__head">
@@ -196,6 +207,7 @@ export const OrdersPage: React.FC = () => {
                 <div className="orders-list">
                   {orders.map((order) => {
                     const book = getBookBySlug(order.bookSlug);
+                    const displayRef = order.receipt || order.id;
                     const dateLabel = new Date(order.createdAtIso).toLocaleDateString('en-IN', {
                       day: 'numeric',
                       month: 'short',
@@ -227,13 +239,13 @@ export const OrdersPage: React.FC = () => {
 
                           <div className="order-card__id-row">
                             <span>
-                              Order {order.id} · {dateLabel}
+                              Order {displayRef} · {dateLabel}
                             </span>
                             <button
                               type="button"
                               className="order-card__copy-btn"
-                              onClick={() => handleCopyOrderId(order.id)}
-                              aria-label={`Copy order ID ${order.id}`}
+                              onClick={() => handleCopyOrderId(displayRef)}
+                              aria-label={`Copy order ID ${displayRef}`}
                             >
                               <IconCopy size={14} />
                               <span>Copy ID</span>
@@ -269,7 +281,9 @@ export const OrdersPage: React.FC = () => {
                                 Try again
                               </InkButton>
                             )}
-                            {(order.status === 'refunded' || order.status === 'cancelled') && (
+                            {(order.status === 'refunded' ||
+                              order.status === 'disputed' ||
+                              order.status === 'cancelled') && (
                               <InkButton
                                 to={`/books/${order.bookSlug}`}
                                 variant="outline"
@@ -288,14 +302,13 @@ export const OrdersPage: React.FC = () => {
                 <EmptyState
                   variant="bookshelf"
                   title="No orders yet"
-                  description="Your demo order history is currently empty. Explore stories to preview or unlock an edition."
+                  description="Your order history for this account is empty. Explore stories to preview or unlock an edition."
                   actionLabel="Explore books"
                   actionTo="/explore"
                 />
               )}
             </PaperSurface>
 
-            {/* Right column: Help & policies accordion (Board 11) */}
             <PaperSurface as="aside" variant="raised" className="help-panel">
               <BotanicalCorner className="help-panel__corner" flipX />
               <div className="help-panel__head">

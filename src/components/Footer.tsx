@@ -1,6 +1,5 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { IS_DEMO_MODE } from '../config/demo';
 import { Logo } from './Logo';
 import { BotanicalCorner } from './SketchIcons';
 import './Footer.css';
@@ -50,7 +49,6 @@ export const Footer: React.FC<FooterProps> = ({
         </nav>
         <BotanicalCorner className="site-footer__corner site-footer__corner--right" flipX flipY />
       </div>
-      {IS_DEMO_MODE && <p className="edition-note">Demo edition · No real payments</p>}
     </footer>
   );
 };

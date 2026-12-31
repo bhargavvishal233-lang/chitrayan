@@ -1,10 +1,8 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { IS_DEMO_MODE } from './config/demo';
 import { StoreProvider } from './state/storeContext';
 import { MobileNav } from './components/MobileNav';
 import { Toast } from './components/Toast';
-import { DemoQaDock } from './components/DemoQaDock';
 import { HomePage } from './pages/HomePage';
 import { ExplorePage } from './pages/ExplorePage';
 import { BookDetailPage } from './pages/BookDetailPage';
@@ -16,6 +14,7 @@ import { OrderStatusPage } from './pages/OrderStatusPage';
 import { MyBooksPage } from './pages/MyBooksPage';
 import { ReaderPage } from './pages/ReaderPage';
 import { OrdersPage } from './pages/OrdersPage';
+import { AdminPage } from './pages/AdminPage';
 import {
   ContactPage,
   HelpPage,
@@ -23,7 +22,6 @@ import {
   RefundsPage,
   TermsPage,
 } from './pages/PolicySupportPages';
-import { ComponentShowcasePage } from './pages/ComponentShowcasePage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 const ScrollManager: React.FC = () => {
@@ -44,10 +42,9 @@ const ScrollManager: React.FC = () => {
 };
 
 export const AppRoutes: React.FC = () => {
-  const { pathname, search } = useLocation();
+  const { pathname } = useLocation();
   const hideBottomNav =
     pathname.startsWith('/read/') || pathname.startsWith('/checkout/');
-  const qaMode = new URLSearchParams(search).get('qa') === '1';
 
   return (
     <>
@@ -65,24 +62,22 @@ export const AppRoutes: React.FC = () => {
         <Route path="/checkout/:slug" element={<CheckoutPage />} />
         <Route path="/sign-in" element={<SignInPage />} />
         <Route path="/auth/callback" element={<SignInPage />} />
+        <Route path="/auth/reset-password" element={<SignInPage />} />
         <Route path="/orders" element={<OrdersPage />} />
         <Route path="/orders/:id" element={<OrderStatusPage />} />
         <Route path="/my-books" element={<MyBooksPage />} />
         <Route path="/read/:slug" element={<ReaderPage />} />
+        <Route path="/admin" element={<AdminPage />} />
         <Route path="/help" element={<HelpPage />} />
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/privacy" element={<PrivacyPage />} />
         <Route path="/terms" element={<TermsPage />} />
         <Route path="/refunds" element={<RefundsPage />} />
-        {IS_DEMO_MODE && (
-          <Route path="/dev/components" element={<ComponentShowcasePage />} />
-        )}
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
 
       {!hideBottomNav && <MobileNav />}
       <Toast />
-      {IS_DEMO_MODE && qaMode && !pathname.startsWith('/read/') && <DemoQaDock />}
     </>
   );
 };

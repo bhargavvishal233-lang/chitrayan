@@ -10,6 +10,7 @@ export interface GalleryItem {
 }
 
 export interface BookItem {
+  id?: string;
   slug: string;
   sku: string;
   title: string;
@@ -310,9 +311,10 @@ export function filterCatalogueBooks(
   query: string,
   collection: 'All' | CollectionId,
   availableOnly = false,
+  books: BookItem[] = BOOKS_CATALOGUE,
 ): BookItem[] {
   const normalizedQuery = query.trim().toLowerCase();
-  return BOOKS_CATALOGUE.filter((book) => {
+  return books.filter((book) => {
     if (availableOnly && book.availability !== 'available') {
       return false;
     }
