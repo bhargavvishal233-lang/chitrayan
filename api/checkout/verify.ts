@@ -1,42 +1,43 @@
 import {
   enforceRateLimit,
-  getSupabaseAdmin,
-  hasSupabaseServerConfig,
+  getFirebaseAdmin,
+  hasFirebaseServerConfig,
+  ID_PATTERN,
   jsonNoStore,
   readJsonBody,
   requireAuthUser,
-  UUID_PATTERN,
-} from '../_lib/supabaseAdmin.js';
+} from '../_lib/firebaseAdmin.js';
 import {
   getRazorpayClient,
   isRazorpayConfigured,
   verifyCheckoutPaymentSignature,
 } from '../_lib/razorpayClient.js';
+import { recordVerifiedPaymentTransaction } from '../_lib/paymentTransactions.js';
 
 export async function POST(request: Request): Promise<Response> {
-  if (!hasSupabaseServerConfig()) {
+  if (!hasFirebaseServerConfig()) {
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured.' },
       503,
     );
   }
 
   let admin;
   try {
-    admin = getSupabaseAdmin();
+    admin = getFirebaseAdmin();
   } catch (err) {
-    console.error('[api/checkout/verify] supabase init error', err);
+    console.error('[api/checkout/verify] firebase init error', err);
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured.' },
       503,
     );
   }
 
-  const auth = await requireAuthUser(request, admin);
-  if ('response' in auth) return auth.response;
-  const { user } = auth.ctx;
+  const authRes = await requireAuthUser(request, admin);
+  if ('response' in authRes) return authRes.response;
+  const { uid } = authRes.ctx;
 
-  const limited = await enforceRateLimit(admin, `verify:u:${user.id}`, 25, 60);
+  const limited = await enforceRateLimit(admin.db, `verify:u:${uid}`, 25, 60);
   if (limited) return limited;
 
   if (!isRazorpayConfigured()) {
@@ -44,7 +45,7 @@ export async function POST(request: Request): Promise<Response> {
       {
         ok: false,
         code: 'PAYMENT_NOT_CONFIGURED',
-        message: 'Razorpay credentials are missing. Payment verification is disabled.',
+        message: 'Razorpay credentials are missing. Verification is disabled.',
       },
       503,
     );
@@ -75,7 +76,7 @@ export async function POST(request: Request): Promise<Response> {
         : '';
 
   if (
-    !UUID_PATTERN.test(orderId) ||
+    !ID_PATTERN.test(orderId) ||
     !rzpOrderId ||
     !rzpPaymentId ||
     !rzpSignature ||
@@ -92,32 +93,15 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const { data: order, error: orderErr } = await admin
-    .from('orders')
-    .select('id, user_id, book_id, amount_paise, currency, status, provider_order_id, provider_payment_id')
-    .eq('id', orderId)
-    .maybeSingle();
-
-  if (orderErr) {
-    console.error('[api/checkout/verify] order lookup failed', { orderId, message: orderErr.message });
-    return jsonNoStore(
-      { ok: false, code: 'ORDER_LOOKUP_FAILED', message: 'Unable to load order.' },
-      500,
-    );
+  const { db } = admin;
+  const orderSnap = await db.collection('orders').doc(orderId).get();
+  if (!orderSnap.exists) {
+    return jsonNoStore({ ok: false, code: 'ORDER_NOT_FOUND', message: 'Order reference not found.' }, 404);
   }
 
-  if (!order) {
-    return jsonNoStore(
-      { ok: false, code: 'ORDER_NOT_FOUND', message: 'Order reference not found.' },
-      404,
-    );
-  }
-
-  if (order.user_id !== user.id) {
-    console.error('[api/checkout/verify] cross-account verification rejected', {
-      orderId,
-      actorUserId: user.id,
-    });
+  const order = orderSnap.data()!;
+  if (order.uid !== uid) {
+    console.error('[api/checkout/verify] cross-account verify rejected', { orderId, actorUid: uid });
     return jsonNoStore(
       { ok: false, code: 'FORBIDDEN', message: 'This order does not belong to your account.' },
       403,
@@ -126,22 +110,14 @@ export async function POST(request: Request): Promise<Response> {
 
   if (order.status === 'refunded' || order.status === 'disputed') {
     return jsonNoStore(
-      {
-        ok: false,
-        code: 'ORDER_REVOKED',
-        message: 'This order has already been refunded or disputed.',
-      },
+      { ok: false, code: 'ORDER_REVOKED', message: 'This order has already been refunded or disputed.' },
       409,
     );
   }
 
-  if (order.provider_order_id !== rzpOrderId) {
+  if (order.providerOrderId !== rzpOrderId) {
     return jsonNoStore(
-      {
-        ok: false,
-        code: 'ORDER_MISMATCH',
-        message: 'Razorpay order ID does not match this Chitrayan order.',
-      },
+      { ok: false, code: 'ORDER_MISMATCH', message: 'Razorpay order ID mismatch.' },
       400,
     );
   }
@@ -151,7 +127,7 @@ export async function POST(request: Request): Promise<Response> {
       {
         ok: true,
         alreadyVerified: true,
-        orderId: order.id,
+        orderId: orderSnap.id,
         status: 'paid',
         entitlementActive: true,
       },
@@ -159,16 +135,16 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const signatureOk = verifyCheckoutPaymentSignature({
+  const sigValid = verifyCheckoutPaymentSignature({
     orderId: rzpOrderId,
     paymentId: rzpPaymentId,
     signature: rzpSignature,
   });
 
-  if (!signatureOk) {
+  if (!sigValid) {
     console.error('[api/checkout/verify] signature mismatch', {
-      orderId: order.id,
-      userId: user.id,
+      orderId: orderSnap.id,
+      uid,
       rzpOrderId,
     });
     return jsonNoStore(
@@ -184,18 +160,17 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const { client: razorpay } = getRazorpayClient();
     const payment = await razorpay.payments.fetch(rzpPaymentId);
-
     const paymentCurrency = String(payment.currency || '').toUpperCase();
     const paymentAmount = Number(payment.amount);
 
     if (
       payment.order_id !== rzpOrderId ||
-      paymentAmount !== order.amount_paise ||
-      paymentCurrency !== order.currency
+      paymentAmount !== Number(order.amountPaise) ||
+      paymentCurrency !== String(order.currency)
     ) {
       console.error('[api/checkout/verify] payment metadata mismatch', {
-        orderId: order.id,
-        expectedAmount: order.amount_paise,
+        orderId: orderSnap.id,
+        expectedAmount: order.amountPaise,
         gotAmount: paymentAmount,
         gotCurrency: paymentCurrency,
       });
@@ -203,29 +178,21 @@ export async function POST(request: Request): Promise<Response> {
         {
           ok: false,
           code: 'PAYMENT_MISMATCH',
-          message: 'Payment amount, currency, or order binding did not match server record.',
+          message: 'Payment amount, currency, or order ID did not match server record.',
         },
         400,
       );
     }
 
     if (payment.status === 'failed') {
-      await admin
-        .from('orders')
-        .update({
-          status: 'failed',
-          provider_payment_id: payment.id,
-          failure_reason: payment.error_description || payment.error_reason || 'Payment failed',
-        })
-        .eq('id', order.id)
-        .eq('status', 'pending');
-
+      await orderSnap.ref.update({
+        status: 'failed',
+        providerPaymentId: payment.id,
+        failureReason: payment.error_description || payment.error_reason || 'Payment failed',
+        updatedAt: new Date().toISOString(),
+      });
       return jsonNoStore(
-        {
-          ok: false,
-          code: 'PAYMENT_FAILED',
-          message: 'Payment was reported as failed by the gateway.',
-        },
+        { ok: false, code: 'PAYMENT_FAILED', message: 'Payment was reported as failed by gateway.' },
         402,
       );
     }
@@ -234,24 +201,25 @@ export async function POST(request: Request): Promise<Response> {
       return jsonNoStore(
         {
           ok: true,
-          orderId: order.id,
+          orderId: orderSnap.id,
           status: 'pending',
           entitlementActive: false,
-          message: 'Payment is authorized and awaiting capture settlement.',
+          message: 'Payment authorized and awaiting settlement capture.',
         },
         202,
       );
     }
 
-    const { data: rpcRes, error: rpcErr } = await admin.rpc('chitrayan_record_verified_payment', {
-      p_order_id: order.id,
-      p_provider_order_id: rzpOrderId,
-      p_provider_payment_id: payment.id,
-      p_amount_paise: order.amount_paise,
-      p_currency: order.currency,
-      p_event_id: `verify:${payment.id}`,
-      p_event_type: 'checkout.verify',
-      p_raw_payload: {
+    const txRes = await recordVerifiedPaymentTransaction({
+      db,
+      orderId: orderSnap.id,
+      providerOrderId: rzpOrderId,
+      providerPaymentId: payment.id,
+      amountPaise: Number(order.amountPaise),
+      currency: String(order.currency),
+      eventId: `verify_${payment.id}`,
+      eventType: 'checkout.verify',
+      rawPayload: {
         payment_id: payment.id,
         order_id: rzpOrderId,
         amount: paymentAmount,
@@ -260,18 +228,9 @@ export async function POST(request: Request): Promise<Response> {
       },
     });
 
-    if (rpcErr || !rpcRes || rpcRes.ok !== true) {
-      console.error('[api/checkout/verify] rpc failure', {
-        orderId: order.id,
-        rpcErr: rpcErr?.message,
-        rpcRes,
-      });
+    if (!txRes.ok) {
       return jsonNoStore(
-        {
-          ok: false,
-          code: 'ENTITLEMENT_GRANT_FAILED',
-          message: 'Payment could not be reconciled cleanly. Check order status shortly.',
-        },
+        { ok: false, code: 'ENTITLEMENT_GRANT_FAILED', message: 'Unable to reconcile purchase.' },
         500,
       );
     }
@@ -279,17 +238,17 @@ export async function POST(request: Request): Promise<Response> {
     return jsonNoStore(
       {
         ok: true,
-        orderId: order.id,
+        orderId: orderSnap.id,
         providerOrderId: rzpOrderId,
         providerPaymentId: payment.id,
-        status: rpcRes.status || 'paid',
-        entitlementActive: (rpcRes.status || 'paid') === 'paid',
+        status: txRes.status || 'paid',
+        entitlementActive: (txRes.status || 'paid') === 'paid',
       },
       200,
     );
   } catch (err) {
     console.error('[api/checkout/verify] gateway verify error', {
-      orderId: order.id,
+      orderId: orderSnap.id,
       error: err instanceof Error ? err.message : String(err),
     });
     return jsonNoStore(

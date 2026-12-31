@@ -65,7 +65,7 @@ export const CheckoutPage: React.FC = () => {
     isSignedIn,
     readerName,
     readerEmail,
-    supabaseConfigured,
+    firebaseConfigured,
     backendHealth,
     getBookBySlug,
     isBookOwned,
@@ -168,10 +168,10 @@ export const CheckoutPage: React.FC = () => {
   }
 
   const paymentConfigured =
-    supabaseConfigured && backendHealth.supabaseConfigured && backendHealth.razorpayConfigured;
+    firebaseConfigured && backendHealth.firebaseConfigured && backendHealth.razorpayConfigured;
 
-  const gatewayNotice = !supabaseConfigured || !backendHealth.supabaseConfigured
-    ? 'Supabase backend configuration is pending. Checkout is disabled and no ownership can be granted.'
+  const gatewayNotice = !firebaseConfigured || !backendHealth.firebaseConfigured
+    ? 'Firebase backend configuration is pending. Checkout is disabled and no ownership can be granted.'
     : !backendHealth.razorpayConfigured
       ? 'Razorpay Test Mode credentials are not configured yet. Payments are disabled and no ownership is granted.'
       : 'Razorpay Test Mode · Server-verified checkout';

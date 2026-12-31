@@ -1,75 +1,61 @@
 import {
   enforceRateLimit,
-  getSupabaseAdmin,
-  hasSupabaseServerConfig,
+  getFirebaseAdmin,
+  hasFirebaseServerConfig,
+  ID_PATTERN,
   jsonNoStore,
   readJsonBody,
   requireAuthUser,
-  UUID_PATTERN,
-} from '../_lib/supabaseAdmin.js';
+} from '../_lib/firebaseAdmin.js';
 import { getRazorpayClient, isRazorpayConfigured } from '../_lib/razorpayClient.js';
+import { recordVerifiedPaymentTransaction } from '../_lib/paymentTransactions.js';
 
 export async function POST(request: Request): Promise<Response> {
-  if (!hasSupabaseServerConfig()) {
+  if (!hasFirebaseServerConfig()) {
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured.' },
       503,
     );
   }
 
   let admin;
   try {
-    admin = getSupabaseAdmin();
+    admin = getFirebaseAdmin();
   } catch (err) {
-    console.error('[api/checkout/reconcile] supabase init error', err);
+    console.error('[api/checkout/reconcile] firebase init error', err);
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured.' },
       503,
     );
   }
 
-  const auth = await requireAuthUser(request, admin);
-  if ('response' in auth) return auth.response;
-  const { user } = auth.ctx;
+  const authRes = await requireAuthUser(request, admin);
+  if ('response' in authRes) return authRes.response;
+  const { uid, role } = authRes.ctx;
 
-  const limited = await enforceRateLimit(admin, `reconcile:u:${user.id}`, 20, 60);
+  const limited = await enforceRateLimit(admin.db, `reconcile:u:${uid}`, 20, 60);
   if (limited) return limited;
 
   const bodyRes = await readJsonBody(request, 4096);
   if ('response' in bodyRes) return bodyRes.response;
   const orderId = typeof bodyRes.data.orderId === 'string' ? bodyRes.data.orderId.trim() : '';
 
-  if (!UUID_PATTERN.test(orderId)) {
+  if (!ID_PATTERN.test(orderId)) {
     return jsonNoStore(
       { ok: false, code: 'INVALID_ORDER_ID', message: 'Invalid order reference.' },
       400,
     );
   }
 
-  const { data: order, error: orderErr } = await admin
-    .from('orders')
-    .select('id, user_id, book_id, amount_paise, currency, status, provider_order_id, provider_payment_id')
-    .eq('id', orderId)
-    .maybeSingle();
-
-  if (orderErr) {
-    console.error('[api/checkout/reconcile] order lookup failed', { orderId, message: orderErr.message });
-    return jsonNoStore(
-      { ok: false, code: 'ORDER_LOOKUP_FAILED', message: 'Unable to load order status.' },
-      500,
-    );
+  const orderSnap = await admin.db.collection('orders').doc(orderId).get();
+  if (!orderSnap.exists) {
+    return jsonNoStore({ ok: false, code: 'ORDER_NOT_FOUND', message: 'Order not found.' }, 404);
   }
 
-  if (!order) {
+  const order = orderSnap.data()!;
+  if (order.uid !== uid && role !== 'admin') {
     return jsonNoStore(
-      { ok: false, code: 'ORDER_NOT_FOUND', message: 'Order reference not found.' },
-      404,
-    );
-  }
-
-  if (order.user_id !== user.id) {
-    return jsonNoStore(
-      { ok: false, code: 'FORBIDDEN', message: 'This order does not belong to your account.' },
+      { ok: false, code: 'FORBIDDEN', message: 'Order does not belong to your account.' },
       403,
     );
   }
@@ -78,15 +64,15 @@ export async function POST(request: Request): Promise<Response> {
     return jsonNoStore(
       {
         ok: true,
-        orderId: order.id,
-        status: order.status,
+        orderId: orderSnap.id,
+        status: String(order.status),
         entitlementActive: order.status === 'paid',
       },
       200,
     );
   }
 
-  if (!order.provider_order_id || !isRazorpayConfigured()) {
+  if (!order.providerOrderId || !isRazorpayConfigured()) {
     return jsonNoStore(
       {
         ok: false,
@@ -99,34 +85,30 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     const { client: razorpay } = getRazorpayClient();
-    const paymentsResp = await razorpay.orders.fetchPayments(order.provider_order_id);
+    const paymentsResp = await razorpay.orders.fetchPayments(String(order.providerOrderId));
     const items = Array.isArray(paymentsResp?.items) ? paymentsResp.items : [];
 
     const captured = items.find(
       (p) =>
         p.status === 'captured' &&
-        Number(p.amount) === order.amount_paise &&
-        String(p.currency || '').toUpperCase() === order.currency,
+        Number(p.amount) === Number(order.amountPaise) &&
+        String(p.currency || '').toUpperCase() === String(order.currency),
     );
 
     if (captured) {
-      const { data: rpcRes, error: rpcErr } = await admin.rpc('chitrayan_record_verified_payment', {
-        p_order_id: order.id,
-        p_provider_order_id: order.provider_order_id,
-        p_provider_payment_id: captured.id,
-        p_amount_paise: order.amount_paise,
-        p_currency: order.currency,
-        p_event_id: `reconcile:${captured.id}`,
-        p_event_type: 'checkout.reconcile',
-        p_raw_payload: { payment_id: captured.id, status: captured.status },
+      const txRes = await recordVerifiedPaymentTransaction({
+        db: admin.db,
+        orderId: orderSnap.id,
+        providerOrderId: String(order.providerOrderId),
+        providerPaymentId: captured.id,
+        amountPaise: Number(order.amountPaise),
+        currency: String(order.currency),
+        eventId: `reconcile_${captured.id}`,
+        eventType: 'checkout.reconcile',
+        rawPayload: { payment_id: captured.id, status: captured.status },
       });
 
-      if (rpcErr || !rpcRes || rpcRes.ok !== true) {
-        console.error('[api/checkout/reconcile] rpc failure', {
-          orderId: order.id,
-          rpcErr: rpcErr?.message,
-          rpcRes,
-        });
+      if (!txRes.ok) {
         return jsonNoStore(
           { ok: false, code: 'RECONCILE_FAILED', message: 'Unable to reconcile captured payment.' },
           500,
@@ -136,9 +118,9 @@ export async function POST(request: Request): Promise<Response> {
       return jsonNoStore(
         {
           ok: true,
-          orderId: order.id,
-          status: rpcRes.status || 'paid',
-          entitlementActive: (rpcRes.status || 'paid') === 'paid',
+          orderId: orderSnap.id,
+          status: txRes.status || 'paid',
+          entitlementActive: (txRes.status || 'paid') === 'paid',
         },
         200,
       );
@@ -146,40 +128,27 @@ export async function POST(request: Request): Promise<Response> {
 
     const failedPayment = items.find((p) => p.status === 'failed');
     if (failedPayment && !items.some((p) => p.status === 'authorized' || p.status === 'created')) {
-      await admin
-        .from('orders')
-        .update({
-          status: 'failed',
-          provider_payment_id: failedPayment.id,
-          failure_reason:
-            failedPayment.error_description || failedPayment.error_reason || 'Payment failed at gateway',
-        })
-        .eq('id', order.id)
-        .eq('status', 'pending');
+      await orderSnap.ref.update({
+        status: 'failed',
+        providerPaymentId: failedPayment.id,
+        failureReason:
+          failedPayment.error_description || failedPayment.error_reason || 'Payment failed at gateway',
+        updatedAt: new Date().toISOString(),
+      });
 
       return jsonNoStore(
-        {
-          ok: true,
-          orderId: order.id,
-          status: 'failed',
-          entitlementActive: false,
-        },
+        { ok: true, orderId: orderSnap.id, status: 'failed', entitlementActive: false },
         200,
       );
     }
 
     return jsonNoStore(
-      {
-        ok: true,
-        orderId: order.id,
-        status: 'pending',
-        entitlementActive: false,
-      },
+      { ok: true, orderId: orderSnap.id, status: 'pending', entitlementActive: false },
       200,
     );
   } catch (err) {
     console.error('[api/checkout/reconcile] gateway error', {
-      orderId: order.id,
+      orderId: orderSnap.id,
       error: err instanceof Error ? err.message : String(err),
     });
     return jsonNoStore(

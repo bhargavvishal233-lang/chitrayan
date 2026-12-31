@@ -105,8 +105,8 @@ export const OrdersPage: React.FC = () => {
       title: 'Finding downloads',
       content: (
         <p>
-          Protected PDF editions live in private cloud storage and are served through
-          short-lived signed download links only when your signed-in account holds an
+          Protected PDF editions stay outside public client bundles and are delivered via
+          signed short-lived server endpoints only when your signed-in account holds an
           active purchase entitlement.
         </p>
       ),
@@ -150,8 +150,8 @@ export const OrdersPage: React.FC = () => {
       content: (
         <p>
           Orders, wishlists, bookmarks, and reading progress are stored privately per
-          authenticated user ID under Postgres Row Level Security. Read more on the{' '}
-          <Link to="/privacy">Privacy page</Link>.
+          authenticated Firebase UID under strict Firestore Security Rules. Read more on
+          the <Link to="/privacy">Privacy page</Link>.
         </p>
       ),
     },

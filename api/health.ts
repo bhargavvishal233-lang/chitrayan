@@ -1,4 +1,4 @@
-import { hasSupabaseServerConfig, jsonNoStore } from './_lib/supabaseAdmin.js';
+import { hasFirebaseServerConfig, getFirebaseServerConfig, jsonNoStore } from './_lib/firebaseAdmin.js';
 import {
   getRazorpayEnvConfig,
   isRazorpayConfigured,
@@ -7,7 +7,8 @@ import {
 
 export async function GET(_request: Request): Promise<Response> {
   try {
-    const supabaseConfigured = hasSupabaseServerConfig();
+    const firebaseConfigured = hasFirebaseServerConfig();
+    const fbCfg = getFirebaseServerConfig();
     const razorpayConfigured = isRazorpayConfigured();
     const webhookConfigured = isRazorpayWebhookConfigured();
     const rzpEnv = getRazorpayEnvConfig();
@@ -16,7 +17,9 @@ export async function GET(_request: Request): Promise<Response> {
       {
         ok: true,
         service: 'chitrayan-api',
-        supabaseConfigured,
+        provider: 'firebase',
+        firebaseConfigured,
+        emulatorMode: fbCfg.isEmulator,
         razorpayConfigured,
         webhookConfigured,
         razorpayMode: razorpayConfigured ? rzpEnv.mode : 'unconfigured',

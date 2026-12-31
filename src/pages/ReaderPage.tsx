@@ -28,8 +28,8 @@ export const ReaderPage: React.FC = () => {
     isLoadingAccount,
     isSignedIn,
     userId,
-    supabaseConfigured,
-    supabaseConfigError,
+    firebaseConfigured,
+    firebaseConfigError,
     getBookBySlug,
     isBookOwned,
     getReadingProgress,
@@ -72,7 +72,7 @@ export const ReaderPage: React.FC = () => {
     setAllPages([]);
     setPagesError(null);
 
-    if (!authReady || isLoadingAccount || !isSignedIn || !book || !owned || !supabaseConfigured) {
+    if (!authReady || isLoadingAccount || !isSignedIn || !book || !owned || !firebaseConfigured) {
       return;
     }
 
@@ -105,7 +105,7 @@ export const ReaderPage: React.FC = () => {
     userId,
     book,
     owned,
-    supabaseConfigured,
+    firebaseConfigured,
     reloadNonce,
     loadEntitledBookPages,
     refreshAccountSnapshot,
@@ -271,7 +271,7 @@ export const ReaderPage: React.FC = () => {
     );
   }
 
-  if (!supabaseConfigured) {
+  if (!firebaseConfigured) {
     return (
       <div className="reader-page">
         <main id="main-content" className="app-main container-sketch reader-guard">
@@ -279,8 +279,8 @@ export const ReaderPage: React.FC = () => {
             variant="bookshelf"
             title="Reader offline"
             description={
-              supabaseConfigError ||
-              'Backend configuration is pending. Protected story delivery is unavailable without Supabase.'
+              firebaseConfigError ||
+              'Backend configuration is pending. Protected story delivery is unavailable without Firebase.'
             }
             actionLabel="Back to book"
             actionTo={`/books/${book.slug}`}
@@ -579,7 +579,7 @@ export const ReaderPage: React.FC = () => {
                   </picture>
                 ) : (
                   <div className="reader-loading">
-                    Protected illustration queued in private storage (`book-assets`).
+                    Protected illustration queued for server delivery (`server-assets/`).
                   </div>
                 )}
               </div>

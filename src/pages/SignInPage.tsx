@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { isSafeReturnPath, useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { PaymentState } from '../components/PaymentState';
+import { Dialog } from '../components/Dialog';
 import { InkButton } from '../components/InkButton';
 import { IconGoogle } from '../components/SketchIcons';
 import { Footer } from '../components/Footer';
@@ -21,15 +22,21 @@ export const SignInPage: React.FC = () => {
     readerName,
     readerEmail,
     readerAvatarUrl,
+    emailVerified,
     accountRole,
-    supabaseConfigured,
-    supabaseConfigError,
+    firebaseConfigured,
+    firebaseConfigError,
     signInWithGoogle,
     signInWithPassword,
     signUpWithEmail,
+    resendVerificationEmail,
+    refreshEmailVerification,
     requestPasswordReset,
-    updatePassword,
-    completeAuthCallback,
+    confirmOobPasswordReset,
+    verifyOobEmailCode,
+    updateSignedInPassword,
+    completeRedirectIfPresent,
+    deleteAccount,
     signOut,
   } = useStore();
 
@@ -38,8 +45,14 @@ export const SignInPage: React.FC = () => {
     '/my-books',
   );
 
+  const actionMode = searchParams.get('mode');
+  const oobCode = searchParams.get('oobCode');
   const isCallbackRoute = location.pathname === '/auth/callback';
-  const isResetRoute = location.pathname === '/auth/reset-password';
+  const isResetRoute =
+    location.pathname === '/auth/reset-password' ||
+    (location.pathname === '/auth/action' && actionMode === 'resetPassword');
+  const isVerifyActionRoute =
+    location.pathname === '/auth/action' && actionMode === 'verifyEmail';
 
   const [mode, setMode] = useState<EmailAuthMode>('signin');
   const [displayName, setDisplayName] = useState('');
@@ -47,6 +60,7 @@ export const SignInPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{
@@ -56,75 +70,76 @@ export const SignInPage: React.FC = () => {
 
   usePageMeta({
     title: isResetRoute ? 'Reset password — Chitrayan · चित्रायन' : 'Sign in — Chitrayan · चित्रायन',
-    description: 'Sign in with Google or email to unlock your personal Chitrayan library and progress.',
+    description:
+      'Sign in with Google or email to unlock your personal Chitrayan library, reading progress, and bookmarks.',
     noIndex: true,
   });
 
+  // Handle Google redirect fallback result or Firebase Auth Email Action verification code cleanly.
   useEffect(() => {
-    const hasCallbackParams =
-      isCallbackRoute ||
-      searchParams.has('code') ||
-      searchParams.has('token_hash') ||
-      searchParams.has('error') ||
-      Boolean(location.hash && (location.hash.includes('error=') || location.hash.includes('access_token=')));
+    if (!firebaseConfigured) return;
 
-    if (!hasCallbackParams) return;
+    if (isVerifyActionRoute && oobCode) {
+      let active = true;
+      setBusy(true);
+      verifyOobEmailCode(oobCode)
+        .then((res) => {
+          if (!active) return;
+          if (res.error) {
+            setNotice({ kind: 'error', message: res.error });
+          } else {
+            setNotice({
+              kind: 'success',
+              message: 'Your email address has been verified cleanly.',
+            });
+          }
+        })
+        .finally(() => {
+          if (active) setBusy(false);
+        });
+      return () => {
+        active = false;
+      };
+    }
 
     let active = true;
-    setBusy(true);
-    setNotice(null);
-
-    completeAuthCallback(
-      location.search || window.location.search,
-      location.hash || window.location.hash,
-    )
-      .then((res) => {
-        if (!active) return;
-        if (res.error) {
-          setNotice({ kind: 'error', message: res.error });
-          return;
-        }
-        if (res.isRecovery) {
-          navigate('/auth/reset-password', { replace: true });
-          return;
-        }
+    completeRedirectIfPresent().then((res) => {
+      if (!active) return;
+      if (res.error) {
+        setNotice({ kind: 'error', message: res.error });
+      } else if (res.returnTo) {
         navigate(res.returnTo, { replace: true });
-      })
-      .finally(() => {
-        if (active) setBusy(false);
-      });
-
+      }
+    });
     return () => {
       active = false;
     };
-  }, [
-    isCallbackRoute,
-    location.search,
-    location.hash,
-    searchParams,
-    completeAuthCallback,
-    navigate,
-  ]);
+  }, [firebaseConfigured, isVerifyActionRoute, oobCode, verifyOobEmailCode, completeRedirectIfPresent, navigate]);
 
   const handleGoogleSignIn = async () => {
     if (busy) return;
     setNotice(null);
-    if (!supabaseConfigured) {
+    if (!firebaseConfigured) {
       setNotice({
         kind: 'config',
         message:
-          supabaseConfigError ||
-          'Supabase authentication is not configured yet. Sign-in is temporarily disabled.',
+          firebaseConfigError ||
+          'Firebase authentication is not configured yet. Sign-in is temporarily disabled.',
       });
       return;
     }
 
     setBusy(true);
     const res = await signInWithGoogle(returnTo);
-    if (res.error) {
-      setBusy(false);
-      setNotice({ kind: 'error', message: res.error });
+    if (res.redirected) {
+      return;
     }
+    setBusy(false);
+    if (res.error) {
+      setNotice({ kind: 'error', message: res.error });
+      return;
+    }
+    navigate(returnTo, { replace: true });
   };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
@@ -132,12 +147,12 @@ export const SignInPage: React.FC = () => {
     if (busy) return;
     setNotice(null);
 
-    if (!supabaseConfigured) {
+    if (!firebaseConfigured) {
       setNotice({
         kind: 'config',
         message:
-          supabaseConfigError ||
-          'Supabase authentication is not configured yet. Sign-in is temporarily disabled.',
+          firebaseConfigError ||
+          'Firebase authentication is not configured yet. Sign-in is temporarily disabled.',
       });
       return;
     }
@@ -192,17 +207,7 @@ export const SignInPage: React.FC = () => {
       setNotice({ kind: 'error', message: res.error });
       return;
     }
-    if (res.needsEmailVerification) {
-      setNotice({
-        kind: 'success',
-        message:
-          'Account created! Check your inbox to verify your email address before signing in.',
-      });
-      setPassword('');
-      setMode('signin');
-    } else {
-      navigate(returnTo, { replace: true });
-    }
+    navigate(returnTo, { replace: true });
   };
 
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
@@ -220,13 +225,27 @@ export const SignInPage: React.FC = () => {
     }
 
     setBusy(true);
-    const res = await updatePassword(newPassword);
+    const res = oobCode
+      ? await confirmOobPasswordReset(oobCode, newPassword)
+      : await updateSignedInPassword(newPassword);
     setBusy(false);
     if (res.error) {
       setNotice({ kind: 'error', message: res.error });
       return;
     }
-    navigate('/my-books', { replace: true });
+    navigate(oobCode ? '/sign-in' : '/my-books', { replace: true });
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    setBusy(true);
+    const res = await deleteAccount();
+    setBusy(false);
+    setDeleteDialogOpen(false);
+    if (res.error) {
+      setNotice({ kind: 'error', message: res.error });
+      return;
+    }
+    navigate('/', { replace: true });
   };
 
   const authInteractiveBlock = (
@@ -235,14 +254,14 @@ export const SignInPage: React.FC = () => {
         type="button"
         className="google-oauth-btn"
         onClick={handleGoogleSignIn}
-        disabled={busy || !supabaseConfigured}
+        disabled={busy || !firebaseConfigured}
         aria-busy={busy}
       >
         <IconGoogle size={20} className="google-oauth-btn__icon" />
         <span className="google-oauth-btn__label">
           {busy ? 'Please wait…' : 'Continue with Google'}
         </span>
-        <span className="google-oauth-btn__tag">OAuth 2.0</span>
+        <span className="google-oauth-btn__tag">Firebase Auth</span>
       </button>
 
       <div className="oauth-divider" aria-hidden="true">
@@ -288,7 +307,7 @@ export const SignInPage: React.FC = () => {
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="Your name"
               autoComplete="name"
-              disabled={!supabaseConfigured || busy}
+              disabled={!firebaseConfigured || busy}
             />
           </label>
         )}
@@ -302,7 +321,7 @@ export const SignInPage: React.FC = () => {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="reader@example.com"
             autoComplete="email"
-            disabled={!supabaseConfigured || busy}
+            disabled={!firebaseConfigured || busy}
           />
         </label>
 
@@ -317,7 +336,7 @@ export const SignInPage: React.FC = () => {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 8 characters"
               autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-              disabled={!supabaseConfigured || busy}
+              disabled={!firebaseConfigured || busy}
             />
           </label>
         )}
@@ -350,23 +369,23 @@ export const SignInPage: React.FC = () => {
 
         <InkButton
           type="submit"
-          variant={supabaseConfigured ? 'primary' : 'disabled'}
+          variant={firebaseConfigured ? 'primary' : 'disabled'}
           size="md"
           fullWidth
           loading={busy}
-          disabled={!supabaseConfigured}
+          disabled={!firebaseConfigured}
         >
           {mode === 'forgot'
-            ? 'Send recovery link'
+            ? 'Send reset email'
             : mode === 'signup'
               ? 'Create account'
               : 'Sign in with email'}
         </InkButton>
       </form>
 
-      {!supabaseConfigured && (
+      {!firebaseConfigured && (
         <div className="oauth-notice oauth-notice--config" role="status">
-          <p>{supabaseConfigError}</p>
+          <p>{firebaseConfigError}</p>
         </div>
       )}
 
@@ -414,7 +433,7 @@ export const SignInPage: React.FC = () => {
           <PaymentState
             state="loading"
             title="Completing sign-in"
-            description="Verifying your Chitrayan authentication session securely."
+            description="Verifying your Firebase Authentication session."
             primaryLabel="Browse stories"
             primaryTo="/explore"
           />
@@ -423,12 +442,12 @@ export const SignInPage: React.FC = () => {
             state="sign_in"
             title="Set new password"
             description={
-              isSignedIn
+              oobCode || isSignedIn
                 ? 'Choose a strong password (minimum 8 characters) for your Chitrayan account.'
-                : 'Open the recovery link sent to your email inbox to unlock password reset.'
+                : 'Open the password reset link sent to your inbox to set a new password.'
             }
             extraContent={
-              isSignedIn ? (
+              oobCode || isSignedIn ? (
                 <form className="auth-form" onSubmit={handleResetPasswordSubmit} noValidate>
                   <label className="auth-field">
                     <span>New password</span>
@@ -473,7 +492,7 @@ export const SignInPage: React.FC = () => {
           <PaymentState
             state="loading"
             title="Checking session"
-            description="Verifying your account state."
+            description="Verifying your Firebase authentication session."
             primaryLabel="Explore stories"
             primaryTo="/explore"
           />
@@ -481,19 +500,73 @@ export const SignInPage: React.FC = () => {
           <PaymentState
             state="sign_in"
             title="Signed in"
-            description={`Welcome back, ${readerName}. Your purchases, wishlist, bookmarks, and reading progress stay isolated to your account.`}
+            description={`Welcome back, ${readerName}. Your purchases, wishlist, bookmarks, and reading progress stay isolated to your Firebase UID.`}
             metaNote={
               accountRole === 'admin'
                 ? 'Authenticated session · Administrator role verified'
-                : 'Authenticated session · Personal library isolated by account ID'
+                : 'Authenticated session · Isolated per user UID'
             }
             extraContent={
               <div className="oauth-signin-stack">
                 {accountSummaryChip}
-                {accountRole === 'admin' && (
-                  <Link to="/admin" className="auth-text-link">
-                    Open Admin Overview
-                  </Link>
+
+                {!emailVerified && (
+                  <div className="oauth-notice" role="status">
+                    <p>
+                      Email not verified yet. Verify your email address for full recovery &amp;
+                      security protection.
+                    </p>
+                    <div className="auth-form__row" style={{ marginTop: '6px' }}>
+                      <button
+                        type="button"
+                        className="auth-text-link"
+                        onClick={() => {
+                          void resendVerificationEmail().then((r) => {
+                            if (r.error) setNotice({ kind: 'error', message: r.error });
+                          });
+                        }}
+                      >
+                        Resend verification email
+                      </button>
+                      <button
+                        type="button"
+                        className="auth-text-link"
+                        onClick={() => {
+                          void refreshEmailVerification();
+                        }}
+                      >
+                        I’ve verified — refresh
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="auth-form__row">
+                  {accountRole === 'admin' ? (
+                    <Link to="/admin" className="auth-text-link">
+                      Open Admin Dashboard
+                    </Link>
+                  ) : (
+                    <Link to="/orders" className="auth-text-link">
+                      Orders &amp; receipts
+                    </Link>
+                  )}
+                  <button
+                    type="button"
+                    className="auth-text-link"
+                    onClick={() => setDeleteDialogOpen(true)}
+                  >
+                    Delete account
+                  </button>
+                </div>
+
+                {notice && (
+                  <div
+                    className={`oauth-notice oauth-notice--${notice.kind}`}
+                    role={notice.kind === 'error' ? 'alert' : 'status'}
+                  >
+                    <p>{notice.message}</p>
+                  </div>
                 )}
               </div>
             }
@@ -510,9 +583,9 @@ export const SignInPage: React.FC = () => {
             title="Sign in"
             description="Sign in with your Google account or email so your library, wishlist, and reading progress stay uniquely yours."
             metaNote={
-              supabaseConfigured
+              firebaseConfigured
                 ? 'New accounts start with an empty library and free preview access to pages 1–3.'
-                : 'Backend configuration pending (`VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY`).'
+                : 'Backend configuration pending (`VITE_FIREBASE_*`).'
             }
             extraContent={authInteractiveBlock}
             primaryLabel="Browse stories"
@@ -522,6 +595,38 @@ export const SignInPage: React.FC = () => {
       </main>
 
       <Footer />
+
+      <Dialog
+        open={deleteDialogOpen}
+        onClose={() => setDeleteDialogOpen(false)}
+        title="Delete Chitrayan account?"
+        maxWidth="460px"
+      >
+        <div className="download-unavailable-dialog">
+          <p>
+            Deleting your account permanently removes your profile, wishlist, bookmarks,
+            reading progress, and active reading access. Financial order records remain
+            anonymized for audit compliance.
+          </p>
+          <div className="download-unavailable-dialog__actions">
+            <InkButton
+              type="button"
+              variant="primary"
+              loading={busy}
+              onClick={handleConfirmDeleteAccount}
+            >
+              Confirm delete account
+            </InkButton>
+            <InkButton
+              type="button"
+              variant="outline"
+              onClick={() => setDeleteDialogOpen(false)}
+            >
+              Keep account
+            </InkButton>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 };

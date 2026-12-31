@@ -1,0 +1,430 @@
+import crypto from 'node:crypto';
+import {
+  cert,
+  getApp,
+  getApps,
+  initializeApp,
+  type App,
+} from 'firebase-admin/app';
+import { getAuth, type Auth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+
+export type AppRole = 'reader' | 'admin';
+
+export interface AuthenticatedContext {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  displayName: string;
+  role: AppRole;
+  token: DecodedIdToken;
+}
+
+export interface ErrorPayload {
+  ok: false;
+  code: string;
+  message: string;
+}
+
+interface ServiceAccountEnv {
+  projectId: string | null;
+  clientEmail: string | null;
+  privateKey: string | null;
+  isEmulator: boolean;
+}
+
+export function getFirebaseServerConfig(): ServiceAccountEnv {
+  const isEmulator = Boolean(
+    process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST,
+  );
+
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as {
+        project_id?: string;
+        client_email?: string;
+        private_key?: string;
+      };
+      return {
+        projectId: parsed.project_id?.trim() || null,
+        clientEmail: parsed.client_email?.trim() || null,
+        privateKey: parsed.private_key ? parsed.private_key.replace(/\\n/g, '\n') : null,
+        isEmulator,
+      };
+    } catch {
+      console.error('[api/firebase] malformed FIREBASE_SERVICE_ACCOUNT_JSON');
+    }
+  }
+
+  const projectId =
+    (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim() ||
+    (isEmulator ? 'demo-chitrayan' : null);
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim() || null;
+  const rawKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
+  const privateKey = rawKey ? rawKey.replace(/\\n/g, '\n') : null;
+
+  return { projectId, clientEmail, privateKey, isEmulator };
+}
+
+export function hasFirebaseServerConfig(): boolean {
+  const cfg = getFirebaseServerConfig();
+  if (cfg.isEmulator) return Boolean(cfg.projectId);
+  return Boolean(cfg.projectId && cfg.clientEmail && cfg.privateKey);
+}
+
+export function getFirebaseAdmin(): { app: App; auth: Auth; db: Firestore } {
+  const cfg = getFirebaseServerConfig();
+  if (!hasFirebaseServerConfig() || !cfg.projectId) {
+    throw new Error('BACKEND_NOT_CONFIGURED');
+  }
+
+  let app: App;
+  if (getApps().length > 0) {
+    app = getApp();
+  } else if (cfg.isEmulator && (!cfg.clientEmail || !cfg.privateKey)) {
+    app = initializeApp({ projectId: cfg.projectId });
+  } else {
+    app = initializeApp({
+      credential: cert({
+        projectId: cfg.projectId,
+        clientEmail: cfg.clientEmail!,
+        privateKey: cfg.privateKey!,
+      }),
+      projectId: cfg.projectId,
+    });
+  }
+
+  return {
+    app,
+    auth: getAuth(app),
+    db: getFirestore(app),
+  };
+}
+
+export function jsonNoStore<T>(data: T, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+export function extractBearerToken(request: Request): string | null {
+  const header = request.headers.get('authorization') || request.headers.get('Authorization');
+  if (!header) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1].trim() : null;
+}
+
+export function getClientIp(request: Request): string {
+  const forwarded = request.headers.get('x-forwarded-for');
+  if (forwarded) {
+    return forwarded.split(',')[0]?.trim() || 'unknown';
+  }
+  return request.headers.get('x-real-ip')?.trim() || 'unknown';
+}
+
+/**
+ * Verifies the Firebase ID Token server-side (`checkRevoked = true`) and resolves the
+ * authoritative role from `users/{uid}` in Firestore (never trusting client claims alone).
+ */
+export async function requireAuthUser(
+  request: Request,
+  admin: { auth: Auth; db: Firestore },
+): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
+  const token = extractBearerToken(request);
+  if (!token) {
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        { ok: false, code: 'UNAUTHORIZED', message: 'Please sign in to continue.' },
+        401,
+      ),
+    };
+  }
+
+  let decoded: DecodedIdToken;
+  try {
+    decoded = await admin.auth.verifyIdToken(token, true);
+  } catch (err) {
+    console.error('[api/auth] ID token verification failed', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        {
+          ok: false,
+          code: 'INVALID_SESSION',
+          message: 'Your session expired or was revoked. Please sign in again.',
+        },
+        401,
+      ),
+    };
+  }
+
+  const userRef = admin.db.collection('users').doc(decoded.uid);
+  const userSnap = await userRef.get();
+  const userData = userSnap.data();
+
+  if (userData?.disabled === true) {
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        { ok: false, code: 'ACCOUNT_DISABLED', message: 'This account has been disabled.' },
+        403,
+      ),
+    };
+  }
+
+  const role: AppRole = userData?.role === 'admin' ? 'admin' : 'reader';
+  const email = typeof decoded.email === 'string' ? decoded.email : null;
+  const displayName =
+    (typeof userData?.displayName === 'string' && userData.displayName.trim()) ||
+    (typeof decoded.name === 'string' && decoded.name.trim()) ||
+    (email ? email.split('@')[0] : 'Reader');
+
+  return {
+    ctx: {
+      uid: decoded.uid,
+      email,
+      emailVerified: Boolean(decoded.email_verified),
+      displayName,
+      role,
+      token: decoded,
+    },
+  };
+}
+
+export async function requireAdminUser(
+  request: Request,
+  admin: { auth: Auth; db: Firestore },
+): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
+  const authRes = await requireAuthUser(request, admin);
+  if ('response' in authRes) return authRes;
+
+  const { ctx } = authRes;
+  if (ctx.role !== 'admin') {
+    console.error('[api/admin] unauthorized non-admin request blocked', {
+      uid: ctx.uid,
+      role: ctx.role,
+    });
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        { ok: false, code: 'FORBIDDEN', message: 'Administrator privileges required.' },
+        403,
+      ),
+    };
+  }
+
+  if (!ctx.emailVerified) {
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        {
+          ok: false,
+          code: 'EMAIL_VERIFICATION_REQUIRED',
+          message: 'Verify your administrator email before accessing admin controls.',
+        },
+        403,
+      ),
+    };
+  }
+
+  return { ctx };
+}
+
+/**
+ * Atomic transactional Firestore rate limiter stored under `rateLimits/{key}`.
+ */
+export async function enforceRateLimit(
+  db: Firestore,
+  rawKey: string,
+  maxHits: number,
+  windowSeconds: number,
+): Promise<Response | null> {
+  const safeKey = rawKey.replace(/[^a-zA-Z0-9:_-]/g, '_').slice(0, 120);
+  const ref = db.collection('rateLimits').doc(safeKey);
+  const nowMs = Date.now();
+  const windowMs = windowSeconds * 1000;
+
+  try {
+    const allowed = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.data();
+      if (!snap.exists || !data || Number(data.resetAtMs || 0) <= nowMs) {
+        tx.set(ref, { key: safeKey, hits: 1, resetAtMs: nowMs + windowMs, updatedAt: new Date(nowMs).toISOString() });
+        return true;
+      }
+      const nextHits = Number(data.hits || 0) + 1;
+      tx.update(ref, { hits: nextHits, updatedAt: new Date(nowMs).toISOString() });
+      return nextHits <= maxHits;
+    });
+
+    if (!allowed) {
+      return jsonNoStore<ErrorPayload>(
+        {
+          ok: false,
+          code: 'RATE_LIMITED',
+          message: 'Too many requests in a short window. Please wait a minute and retry.',
+        },
+        429,
+      );
+    }
+    return null;
+  } catch (err) {
+    console.error('[api/rate-limit] transaction failure', {
+      key: safeKey,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return jsonNoStore<ErrorPayload>(
+      {
+        ok: false,
+        code: 'RATE_LIMIT_UNAVAILABLE',
+        message: 'Rate limit verification unavailable. Please try again.',
+      },
+      503,
+    );
+  }
+}
+
+export async function writeAuditLog(
+  db: Firestore,
+  entry: {
+    actorUid: string;
+    action: string;
+    targetCollection: string;
+    targetId: string;
+    details?: Record<string, unknown>;
+  },
+): Promise<void> {
+  try {
+    const id = crypto.randomUUID();
+    await db.collection('auditLogs').doc(id).set({
+      id,
+      actorUid: entry.actorUid,
+      action: entry.action,
+      targetCollection: entry.targetCollection,
+      targetId: entry.targetId,
+      details: entry.details ?? {},
+      createdAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('[api/auditLog] write failed', err);
+  }
+}
+
+export function getAssetSigningSecret(): string | null {
+  const cfg = getFirebaseServerConfig();
+  const explicit = (process.env.ASSET_SIGNING_SECRET || '').trim();
+  if (explicit.length >= 16) return explicit;
+  if (cfg.privateKey) {
+    return crypto.createHash('sha256').update(cfg.privateKey).digest('hex');
+  }
+  const rzpSecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+  if (rzpSecret.length >= 16) return rzpSecret;
+  if (cfg.isEmulator) {
+    return crypto.createHash('sha256').update(`emulator:${cfg.projectId}`).digest('hex');
+  }
+  return null;
+}
+
+export function signProtectedAssetUrl(params: {
+  bookSlug: string;
+  fileName: string;
+  uid: string;
+  mode?: 'inline' | 'download';
+  ttlSeconds?: number;
+}): string | null {
+  const secret = getAssetSigningSecret();
+  if (!secret) return null;
+  const ttl = params.ttlSeconds ?? 60;
+  const exp = Math.floor(Date.now() / 1000) + ttl;
+  const mode = params.mode ?? 'inline';
+  const payload = `${params.bookSlug}:${params.fileName}:${params.uid}:${mode}:${exp}`;
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+
+  const sp = new URLSearchParams({
+    book: params.bookSlug,
+    asset: params.fileName,
+    uid: params.uid,
+    mode,
+    exp: String(exp),
+    sig,
+  });
+  return `/api/reader/asset?${sp.toString()}`;
+}
+
+export function verifyProtectedAssetSignature(params: {
+  bookSlug: string;
+  fileName: string;
+  uid: string;
+  mode: string;
+  exp: number;
+  sig: string;
+}): boolean {
+  const secret = getAssetSigningSecret();
+  if (!secret) return false;
+  if (!Number.isFinite(params.exp) || params.exp < Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+  const cleanSig = params.sig.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(cleanSig)) return false;
+
+  const payload = `${params.bookSlug}:${params.fileName}:${params.uid}:${params.mode}:${params.exp}`;
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(cleanSig, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export async function readJsonBody(
+  request: Request,
+  maxBytes = 32768,
+): Promise<{ data: Record<string, unknown> } | { response: Response }> {
+  let rawText: string;
+  try {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      return {
+        response: jsonNoStore<ErrorPayload>(
+          { ok: false, code: 'PAYLOAD_TOO_LARGE', message: 'Request payload is too large.' },
+          413,
+        ),
+      };
+    }
+    rawText = Buffer.from(buf).toString('utf8');
+  } catch {
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        { ok: false, code: 'INVALID_BODY', message: 'Unable to read request body.' },
+        400,
+      ),
+    };
+  }
+
+  try {
+    const parsed: unknown = rawText ? JSON.parse(rawText) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        response: jsonNoStore<ErrorPayload>(
+          { ok: false, code: 'INVALID_JSON', message: 'Expected a JSON object body.' },
+          400,
+        ),
+      };
+    }
+    return { data: parsed as Record<string, unknown> };
+  } catch {
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        { ok: false, code: 'INVALID_JSON', message: 'Malformed JSON body.' },
+        400,
+      ),
+    };
+  }
+}
+
+export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,78}[a-z0-9]$/;
+export const ID_PATTERN = /^[a-zA-Z0-9_-]{3,128}$/;
+export const ASSET_FILE_PATTERN = /^[a-z0-9][a-z0-9._-]{1,80}\.(webp|png|jpg|jpeg|pdf)$/i;

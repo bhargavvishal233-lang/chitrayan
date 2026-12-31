@@ -1,38 +1,53 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   enforceRateLimit,
-  getSupabaseAdmin,
-  hasSupabaseServerConfig,
+  getFirebaseAdmin,
+  hasFirebaseServerConfig,
   jsonNoStore,
   requireAuthUser,
+  signProtectedAssetUrl,
   SLUG_PATTERN,
-} from '../_lib/supabaseAdmin.js';
+} from '../_lib/firebaseAdmin.js';
 
 const SIGNED_URL_EXPIRY_SECONDS = 60;
 
+async function serverAssetExists(bookSlug: string, fileName: string): Promise<boolean> {
+  try {
+    const baseDir = path.resolve(process.cwd(), 'server-assets', 'protected-books', bookSlug);
+    const fullPath = path.resolve(baseDir, fileName);
+    if (!fullPath.startsWith(baseDir + path.sep)) return false;
+    await fs.access(fullPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function GET(request: Request): Promise<Response> {
-  if (!hasSupabaseServerConfig()) {
+  if (!hasFirebaseServerConfig()) {
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Supabase backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured yet.' },
       503,
     );
   }
 
   let admin;
   try {
-    admin = getSupabaseAdmin();
+    admin = getFirebaseAdmin();
   } catch (err) {
-    console.error('[api/reader/pages] supabase init error', err);
+    console.error('[api/reader/pages] firebase init error', err);
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Supabase backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured yet.' },
       503,
     );
   }
 
-  const auth = await requireAuthUser(request, admin);
-  if ('response' in auth) return auth.response;
-  const { user, role } = auth.ctx;
+  const authRes = await requireAuthUser(request, admin);
+  if ('response' in authRes) return authRes.response;
+  const { uid, role } = authRes.ctx;
 
-  const limited = await enforceRateLimit(admin, `reader:u:${user.id}`, 60, 60);
+  const limited = await enforceRateLimit(admin.db, `reader:u:${uid}`, 60, 60);
   if (limited) return limited;
 
   const reqUrl = new URL(request.url, 'http://localhost');
@@ -46,50 +61,25 @@ export async function GET(request: Request): Promise<Response> {
     );
   }
 
-  const { data: book, error: bookErr } = await admin
-    .from('books')
-    .select('id, slug, title, hindi_title, total_pages, sample_page_count')
-    .eq('slug', bookSlug)
-    .eq('is_published', true)
-    .maybeSingle();
+  const { db } = admin;
+  const bookSnap = await db.collection('books').doc(bookSlug).get();
+  const book = bookSnap.data();
 
-  if (bookErr) {
-    console.error('[api/reader/pages] book lookup failed', { bookSlug, message: bookErr.message });
-    return jsonNoStore(
-      { ok: false, code: 'BOOK_LOOKUP_FAILED', message: 'Unable to load book metadata.' },
-      500,
-    );
-  }
-
-  if (!book) {
+  if (!bookSnap.exists || !book || book.published !== true) {
     return jsonNoStore({ ok: false, code: 'BOOK_NOT_FOUND', message: 'Book not found.' }, 404);
   }
 
-  // Server verifies an active non-revoked entitlement bound to this user UUID (or admin role).
+  // Server enforces active entitlement bound strictly to caller UID (or admin role).
   let hasAccess = role === 'admin';
   if (!hasAccess) {
-    const { data: entitlement, error: entErr } = await admin
-      .from('entitlements')
-      .select('id')
-      .eq('user_id', user.id)
-      .eq('book_id', book.id)
-      .eq('status', 'active')
-      .is('revoked_at', null)
-      .maybeSingle();
-
-    if (entErr) {
-      console.error('[api/reader/pages] entitlement check failed', {
-        userId: user.id,
-        bookId: book.id,
-        message: entErr.message,
-      });
-      return jsonNoStore(
-        { ok: false, code: 'ENTITLEMENT_CHECK_FAILED', message: 'Unable to verify library ownership.' },
-        500,
-      );
-    }
-
-    hasAccess = Boolean(entitlement);
+    const entSnap = await db
+      .collection('users')
+      .doc(uid)
+      .collection('entitlements')
+      .doc(bookSlug)
+      .get();
+    const ent = entSnap.data();
+    hasAccess = Boolean(entSnap.exists && ent?.status === 'active' && !ent?.revokedAt);
   }
 
   if (!hasAccess) {
@@ -97,127 +87,113 @@ export async function GET(request: Request): Promise<Response> {
       {
         ok: false,
         code: 'ENTITLEMENT_REQUIRED',
-        message: 'A verified purchase for this account is required to read pages beyond the free preview.',
+        message: 'A verified purchase for your account is required to read pages beyond the free preview.',
       },
       403,
     );
   }
 
-  if (mode === 'download') {
-    const { data: firstProtected } = await admin
-      .from('book_protected_pages')
-      .select('storage_bucket, pdf_storage_path')
-      .eq('book_id', book.id)
-      .not('pdf_storage_path', 'is', null)
-      .order('page_number', { ascending: true })
-      .limit(1)
-      .maybeSingle();
+  const protectedSnap = await db
+    .collection('protectedBooks')
+    .doc(bookSlug)
+    .collection('pages')
+    .orderBy('pageNumber', 'asc')
+    .get();
 
-    if (!firstProtected?.pdf_storage_path) {
+  if (mode === 'download') {
+    const firstWithPdf = protectedSnap.docs.find((d) => typeof d.data().pdfFileName === 'string');
+    const pdfFileName = firstWithPdf?.data()?.pdfFileName as string | undefined;
+
+    if (!pdfFileName || !(await serverAssetExists(bookSlug, pdfFileName))) {
       return jsonNoStore(
         {
           ok: false,
           code: 'PDF_NOT_UPLOADED',
-          message: 'Downloadable PDF edition is not available in private storage yet. Please read online.',
+          message:
+            'Downloadable PDF edition is not stocked in protected server assets yet. Continue reading the complete illustrated edition online.',
         },
         404,
       );
     }
 
-    const { data: signedPdf, error: pdfErr } = await admin.storage
-      .from(firstProtected.storage_bucket || 'book-assets')
-      .createSignedUrl(firstProtected.pdf_storage_path, SIGNED_URL_EXPIRY_SECONDS, {
-        download: `${book.slug}.pdf`,
-      });
+    const downloadUrl = signProtectedAssetUrl({
+      bookSlug,
+      fileName: pdfFileName,
+      uid,
+      mode: 'download',
+      ttlSeconds: SIGNED_URL_EXPIRY_SECONDS,
+    });
 
-    if (pdfErr || !signedPdf?.signedUrl) {
-      console.error('[api/reader/pages] signed pdf failed', {
-        bookSlug,
-        message: pdfErr?.message,
-      });
+    if (!downloadUrl) {
       return jsonNoStore(
         {
           ok: false,
-          code: 'PDF_NOT_UPLOADED',
-          message: 'Downloadable PDF edition has not been uploaded to private storage yet. Continue reading online.',
+          code: 'SIGNING_UNAVAILABLE',
+          message: 'Protected asset signing key is unavailable.',
         },
-        404,
+        503,
       );
     }
 
     return jsonNoStore(
       {
         ok: true,
-        bookSlug: book.slug,
-        downloadUrl: signedPdf.signedUrl,
+        bookSlug,
+        downloadUrl,
         expiresInSeconds: SIGNED_URL_EXPIRY_SECONDS,
       },
       200,
     );
   }
 
-  const [{ data: previewRows, error: prevErr }, { data: protectedRows, error: protErr }] =
-    await Promise.all([
-      admin
-        .from('book_preview_pages')
-        .select('page_number, hindi_title, english_subtitle, hindi_text, image_path, mobile_image_path, vignette_image_path, alt_text')
-        .eq('book_id', book.id)
-        .order('page_number', { ascending: true }),
-      admin
-        .from('book_protected_pages')
-        .select('page_number, hindi_title, english_subtitle, hindi_text, storage_bucket, storage_path, vignette_image_path, alt_text')
-        .eq('book_id', book.id)
-        .order('page_number', { ascending: true }),
-    ]);
+  const previewSnap = await db
+    .collection('books')
+    .doc(bookSlug)
+    .collection('previewPages')
+    .orderBy('pageNumber', 'asc')
+    .get();
 
-  if (prevErr || protErr) {
-    console.error('[api/reader/pages] failed loading story spreads', {
-      bookSlug,
-      prevErr: prevErr?.message,
-      protErr: protErr?.message,
-    });
-    return jsonNoStore(
-      { ok: false, code: 'PAGES_LOAD_FAILED', message: 'Unable to load story pages.' },
-      500,
-    );
-  }
-
-  const previewPages = (previewRows ?? []).map((row) => ({
-    pageNumber: row.page_number,
-    hindiTitle: row.hindi_title,
-    englishSubtitle: row.english_subtitle ?? undefined,
-    hindiText: row.hindi_text,
-    image: row.image_path,
-    mobileImage: row.mobile_image_path ?? undefined,
-    vignetteImage: row.vignette_image_path ?? undefined,
-    alt: row.alt_text,
-    isProtected: false,
-  }));
+  const previewPages = previewSnap.docs.map((d) => {
+    const row = d.data();
+    return {
+      pageNumber: Number(row.pageNumber),
+      hindiTitle: String(row.hindiTitle || ''),
+      englishSubtitle: typeof row.englishSubtitle === 'string' ? row.englishSubtitle : undefined,
+      hindiText: String(row.hindiText || ''),
+      image: String(row.imagePath || ''),
+      mobileImage: typeof row.mobileImagePath === 'string' ? row.mobileImagePath : undefined,
+      vignetteImage: typeof row.vignetteImagePath === 'string' ? row.vignetteImagePath : undefined,
+      alt: String(row.altText || ''),
+      isProtected: false,
+      assetAvailable: Boolean(row.imagePath),
+    };
+  });
 
   const protectedPages = await Promise.all(
-    (protectedRows ?? []).map(async (row) => {
-      const { data: signed, error: signErr } = await admin.storage
-        .from(row.storage_bucket || 'book-assets')
-        .createSignedUrl(row.storage_path, SIGNED_URL_EXPIRY_SECONDS);
-
-      if (signErr) {
-        console.error('[api/reader/pages] signed page asset missing or failed', {
-          bookSlug,
-          pageNumber: row.page_number,
-          message: signErr.message,
-        });
-      }
+    protectedSnap.docs.map(async (d) => {
+      const row = d.data();
+      const assetFile = typeof row.assetFileName === 'string' ? row.assetFileName : '';
+      const hasFile = assetFile ? await serverAssetExists(bookSlug, assetFile) : false;
+      const signedUrl = hasFile
+        ? signProtectedAssetUrl({
+            bookSlug,
+            fileName: assetFile,
+            uid,
+            mode: 'inline',
+            ttlSeconds: SIGNED_URL_EXPIRY_SECONDS,
+          })
+        : null;
 
       return {
-        pageNumber: row.page_number,
-        hindiTitle: row.hindi_title,
-        englishSubtitle: row.english_subtitle ?? undefined,
-        hindiText: row.hindi_text,
-        image: signed?.signedUrl || '',
-        vignetteImage: row.vignette_image_path ?? undefined,
-        alt: row.alt_text,
+        pageNumber: Number(row.pageNumber),
+        hindiTitle: String(row.hindiTitle || ''),
+        englishSubtitle: typeof row.englishSubtitle === 'string' ? row.englishSubtitle : undefined,
+        hindiText: String(row.hindiText || ''),
+        image: signedUrl || '',
+        vignetteImage: typeof row.vignetteImagePath === 'string' ? row.vignetteImagePath : undefined,
+        alt: String(row.altText || ''),
         isProtected: true,
-        assetAvailable: Boolean(signed?.signedUrl),
+        assetAvailable: Boolean(signedUrl),
       };
     }),
   );
@@ -225,7 +201,9 @@ export async function GET(request: Request): Promise<Response> {
   return jsonNoStore(
     {
       ok: true,
-      bookSlug: book.slug,
+      bookSlug,
+      totalPages: Number(book.totalPages || previewPages.length + protectedPages.length),
+      plannedExtendedPages: Number(book.plannedExtendedPages || book.totalPages || 10),
       signedUrlExpiresInSeconds: SIGNED_URL_EXPIRY_SECONDS,
       pages: [...previewPages, ...protectedPages].sort((a, b) => a.pageNumber - b.pageNumber),
     },

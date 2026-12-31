@@ -1,16 +1,30 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
+import {
+  applyActionCode,
+  confirmPasswordReset,
+  createUserWithEmailAndPassword,
+  getRedirectResult,
+  onIdTokenChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut as firebaseSignOut,
+  updatePassword as firebaseUpdatePassword,
+  updateProfile,
+  verifyPasswordResetCode,
+  type User,
+} from 'firebase/auth';
+import { deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { BOOKS_CATALOGUE, type BookItem, getBookBySlug as getStaticBookBySlug } from '../data/books';
 import {
-  getSupabaseClient,
-  getSupabaseConfigError,
-  isSupabaseConfigured,
-} from '../lib/supabaseClient';
-import {
-  buildOAuthCallbackUrl,
-  buildPasswordResetRedirectUrl,
-  sanitizeReturnTo,
-} from '../lib/authRedirect';
+  getFirebaseConfigError,
+  getFirebaseServices,
+  isFirebaseConfigured,
+} from '../lib/firebaseClient';
+import { buildActionContinueUrl, sanitizeReturnTo } from '../lib/authRedirect';
 import {
   type AccountRole,
   type AdminOverviewSuccess,
@@ -23,13 +37,19 @@ import {
   type ReaderPagesSuccess,
   type UserProfileRecord,
   type VerifyPaymentSuccess,
+  apiAdminUpdateUser,
+  apiAdminUpsertBook,
+  apiAdminUpsertChapter,
   apiCancelOrder,
   apiCreateOrder,
+  apiDeleteAccount,
   apiFetchAdminOverview,
   apiFetchDownloadUrl,
   apiFetchReaderPages,
   apiReconcileOrder,
+  apiSyncSession,
   apiVerifyPayment,
+  ensureUserProfileDoc,
   fetchBackendHealth,
   fetchPublicBooks,
   fetchUserAccountSnapshot,
@@ -66,9 +86,10 @@ interface StoreContextValue {
   readerName: string;
   readerEmail: string | null;
   readerAvatarUrl: string | null;
+  emailVerified: boolean;
   accountRole: AccountRole;
-  supabaseConfigured: boolean;
-  supabaseConfigError: string | null;
+  firebaseConfigured: boolean;
+  firebaseConfigError: string | null;
   backendHealth: BackendHealthStatus;
   catalogue: BookItem[];
   getBookBySlug: (slug: string | undefined) => BookItem | undefined;
@@ -83,20 +104,22 @@ interface StoreContextValue {
     action?: { actionLabel: string; onAction: () => void },
   ) => void;
   dismissToast: () => void;
-  signInWithGoogle: (returnTo?: string) => Promise<{ error?: string }>;
+  signInWithGoogle: (returnTo?: string) => Promise<{ error?: string; redirected?: boolean }>;
   signInWithPassword: (email: string, password: string) => Promise<{ error?: string }>;
   signUpWithEmail: (params: {
     email: string;
     password: string;
     displayName: string;
     returnTo?: string;
-  }) => Promise<{ error?: string; needsEmailVerification?: boolean }>;
+  }) => Promise<{ error?: string; verificationSent?: boolean }>;
+  resendVerificationEmail: () => Promise<{ error?: string }>;
+  refreshEmailVerification: () => Promise<boolean>;
   requestPasswordReset: (email: string) => Promise<{ error?: string }>;
-  updatePassword: (newPassword: string) => Promise<{ error?: string }>;
-  completeAuthCallback: (
-    search: string,
-    hash: string,
-  ) => Promise<{ returnTo: string; isRecovery: boolean; error?: string }>;
+  confirmOobPasswordReset: (oobCode: string, newPassword: string) => Promise<{ error?: string }>;
+  verifyOobEmailCode: (oobCode: string) => Promise<{ error?: string }>;
+  updateSignedInPassword: (newPassword: string) => Promise<{ error?: string }>;
+  completeRedirectIfPresent: () => Promise<{ returnTo?: string; error?: string }>;
+  deleteAccount: () => Promise<{ error?: string; requiresRecentLogin?: boolean }>;
   signOut: () => Promise<void>;
   isBookOwned: (slug: string) => boolean;
   isWishlisted: (slug: string) => boolean;
@@ -109,6 +132,7 @@ interface StoreContextValue {
   getOrderById: (id: string | undefined) => OrderRecord | undefined;
   getActivePendingOrderForBook: (slug: string) => OrderRecord | undefined;
   refreshAccountSnapshot: () => Promise<void>;
+  refreshCatalogue: () => Promise<void>;
   refreshBackendHealth: () => Promise<BackendHealthStatus>;
   startCheckoutOrder: (slug: string) => Promise<CreateOrderSuccess | ApiErrorResult>;
   verifyCheckoutPayment: (payload: {
@@ -122,28 +146,57 @@ interface StoreContextValue {
   loadEntitledBookPages: (slug: string, signal?: AbortSignal) => Promise<ReaderPagesSuccess | ApiErrorResult>;
   getProtectedDownloadUrl: (slug: string, signal?: AbortSignal) => Promise<DownloadUrlSuccess | ApiErrorResult>;
   loadAdminOverview: (signal?: AbortSignal) => Promise<AdminOverviewSuccess | ApiErrorResult>;
+  upsertAdminBook: (payload: Record<string, unknown>) => Promise<{ ok: true } | ApiErrorResult>;
+  upsertAdminChapter: (payload: Record<string, unknown>) => Promise<{ ok: true } | ApiErrorResult>;
+  updateAdminUser: (payload: {
+    targetUid: string;
+    role?: AccountRole;
+    disabled?: boolean;
+  }) => Promise<{ ok: true } | ApiErrorResult>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 function deriveDisplayName(user: User | null, profile: UserProfileRecord | null): string {
   if (profile?.displayName) return profile.displayName;
-  const metaName =
-    (user?.user_metadata?.full_name as string | undefined) ||
-    (user?.user_metadata?.name as string | undefined);
-  if (metaName?.trim()) return metaName.trim();
+  if (user?.displayName?.trim()) return user.displayName.trim();
   if (user?.email) return user.email.split('@')[0];
   return 'Reader';
 }
 
-export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const supabase = useMemo(() => getSupabaseClient(), []);
-  const supabaseConfigured = isSupabaseConfigured();
-  const supabaseConfigError = getSupabaseConfigError();
+function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in popup was closed before finishing.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not yet listed in Firebase Authentication Authorized Domains.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email address or password.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Please choose a stronger password (minimum 8 characters).';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes and try again.';
+    case 'auth/requires-recent-login':
+      return 'Please sign out and sign back in recently before completing this security action.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+  }
+}
 
-  const [authReady, setAuthReady] = useState<boolean>(!supabase);
+export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const firebase = useMemo(() => getFirebaseServices(), []);
+  const firebaseConfigured = isFirebaseConfigured();
+  const firebaseConfigError = getFirebaseConfigError();
+
+  const [authReady, setAuthReady] = useState<boolean>(!firebase);
   const [isLoadingAccount, setIsLoadingAccount] = useState<boolean>(false);
-  const [session, setSession] = useState<Session | null>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
 
@@ -158,7 +211,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [backendHealth, setBackendHealth] = useState<BackendHealthStatus>({
     ok: false,
-    supabaseConfigured: false,
+    provider: 'firebase',
+    firebaseConfigured: false,
     razorpayConfigured: false,
     webhookConfigured: false,
     razorpayMode: 'unconfigured',
@@ -169,7 +223,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const toastTimerRef = useRef<number | null>(null);
   const toastIdRef = useRef(0);
   const authEpochRef = useRef(0);
-  const activeUserIdRef = useRef<string | null>(null);
+  const activeUidRef = useRef<string | null>(null);
   const fetchAbortRef = useRef<AbortController | null>(null);
 
   const showToast = useCallback(
@@ -203,8 +257,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const clearAccountState = useCallback(() => {
     fetchAbortRef.current?.abort();
     fetchAbortRef.current = null;
-    activeUserIdRef.current = null;
-    setSession(null);
+    activeUidRef.current = null;
     setAuthUser(null);
     setProfile(null);
     setOrders([]);
@@ -216,16 +269,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const loadSnapshotForUser = useCallback(
-    async (nextSession: Session) => {
-      if (!supabase) return;
-      const userId = nextSession.user.id;
+    async (user: User, syncServer = true) => {
+      if (!firebase) return;
+      const uid = user.uid;
       const epoch = ++authEpochRef.current;
 
       fetchAbortRef.current?.abort();
       fetchAbortRef.current = new AbortController();
 
-      // Clear previous user state immediately when user UUID changes so zero stale flash occurs.
-      if (activeUserIdRef.current !== userId) {
+      // Clear previous account data synchronously on UID change to avoid flashing stale books.
+      if (activeUidRef.current !== uid) {
         setProfile(null);
         setOrders([]);
         setEntitlements({});
@@ -234,14 +287,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setBookmarksByBook({});
       }
 
-      activeUserIdRef.current = userId;
-      setSession(nextSession);
-      setAuthUser(nextSession.user);
+      activeUidRef.current = uid;
+      setAuthUser(user);
       setIsLoadingAccount(true);
 
       try {
-        const snapshot = await fetchUserAccountSnapshot(supabase, userId);
-        if (authEpochRef.current !== epoch || activeUserIdRef.current !== userId) {
+        await ensureUserProfileDoc(firebase.db, user).catch(() => {});
+        if (syncServer) {
+          const token = await user.getIdToken().catch(() => null);
+          if (token) {
+            await apiSyncSession(token).catch(() => {});
+          }
+        }
+        const snapshot = await fetchUserAccountSnapshot(firebase.db, user);
+        if (authEpochRef.current !== epoch || activeUidRef.current !== uid) {
+          return;
+        }
+        if (snapshot.profile?.disabled) {
+          clearAccountState();
+          await firebaseSignOut(firebase.auth).catch(() => {});
+          showToast('Your account has been disabled.');
           return;
         }
         setProfile(snapshot.profile);
@@ -252,7 +317,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setBookmarksByBook(snapshot.bookmarksByBook);
       } catch (err) {
         if (authEpochRef.current !== epoch) return;
-        console.error('[store] failed hydrating user snapshot', err);
+        console.error('[store] failed loading Firebase user snapshot', err);
       } finally {
         if (authEpochRef.current === epoch) {
           setIsLoadingAccount(false);
@@ -260,10 +325,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
     },
-    [supabase],
+    [firebase, clearAccountState, showToast],
   );
 
-  // Purge any legacy client-side demo storage on boot so old cached ownership/progress never lingers.
+  // Purge any legacy client-side demo storage on boot.
   useEffect(() => {
     try {
       for (const key of LEGACY_LOCAL_STATE_KEYS) {
@@ -271,7 +336,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         window.sessionStorage.removeItem(key);
       }
     } catch {
-      // Ignore storage access errors in private browsing environments.
+      // Ignore storage access errors.
     }
   }, []);
 
@@ -281,119 +346,58 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return health;
   }, []);
 
-  // Load public books catalogue & health status cleanly.
-  useEffect(() => {
-    let active = true;
-    const ac = new AbortController();
-    fetchBackendHealth(ac.signal).then((health) => {
-      if (active) setBackendHealth(health);
-    });
-
-    if (supabase) {
-      fetchPublicBooks(supabase)
-        .then((rows) => {
-          if (active && rows && rows.length > 0) {
-            setCatalogue(rows);
-          }
-        })
-        .catch(() => {
-          // Retain built-in public catalogue metadata for promotional browse views if DB unreachable.
-        });
+  const refreshCatalogue = useCallback(async () => {
+    if (!firebase) return;
+    try {
+      const rows = await fetchPublicBooks(firebase.db);
+      if (rows && rows.length > 0) {
+        setCatalogue(rows);
+      }
+    } catch {
+      // Fallback retains public non-protected catalogue display only.
     }
+  }, [firebase]);
 
-    return () => {
-      active = false;
-      ac.abort();
-    };
-  }, [supabase]);
-
-  // Synchronize Supabase session, auth state changes, token refreshes, and cross-tab logouts.
   useEffect(() => {
-    if (!supabase) {
+    const ac = new AbortController();
+    void fetchBackendHealth(ac.signal).then((h) => {
+      if (!ac.signal.aborted) setBackendHealth(h);
+    });
+    void refreshCatalogue();
+    return () => ac.abort();
+  }, [refreshCatalogue]);
+
+  // Listen to Firebase ID token lifecycle (login, logout, expiry/revocation, token refresh).
+  useEffect(() => {
+    if (!firebase) {
       clearAccountState();
       setAuthReady(true);
       return;
     }
 
     let mounted = true;
-
-    const initSession = async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        if (!mounted) return;
-        if (data.session) {
-          const userCheck = await supabase.auth.getUser(data.session.access_token);
-          if (!mounted) return;
-          if (userCheck.error || !userCheck.data.user) {
-            clearAccountState();
-            setAuthReady(true);
-            return;
-          }
-          await loadSnapshotForUser({
-            ...data.session,
-            user: userCheck.data.user,
-          });
-        } else {
-          clearAccountState();
-          setAuthReady(true);
-        }
-      } catch {
-        if (mounted) {
-          clearAccountState();
-          setAuthReady(true);
-        }
-      }
-    };
-
-    void initSession();
-
-    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
+    const unsubscribe = onIdTokenChanged(firebase.auth, (user) => {
       if (!mounted) return;
-      if (event === 'SIGNED_OUT' || !nextSession) {
+      if (!user) {
         authEpochRef.current += 1;
         clearAccountState();
         setAuthReady(true);
         return;
       }
 
-      if (
-        event === 'SIGNED_IN' ||
-        event === 'TOKEN_REFRESHED' ||
-        event === 'USER_UPDATED' ||
-        event === 'PASSWORD_RECOVERY' ||
-        event === 'INITIAL_SESSION'
-      ) {
-        if (nextSession.user.id !== activeUserIdRef.current || event !== 'TOKEN_REFRESHED') {
-          void loadSnapshotForUser(nextSession);
-        } else {
-          setSession(nextSession);
-          setAuthUser(nextSession.user);
-        }
+      if (user.uid !== activeUidRef.current) {
+        void loadSnapshotForUser(user, true);
+      } else {
+        setAuthUser(user);
       }
     });
 
-    const onStorageSync = (e: StorageEvent) => {
-      if (!e.key || !e.key.includes('auth-token')) return;
-      if (!e.newValue) {
-        authEpochRef.current += 1;
-        clearAccountState();
-      } else {
-        supabase.auth.getSession().then(({ data }) => {
-          if (data.session && mounted) {
-            void loadSnapshotForUser(data.session);
-          }
-        });
-      }
-    };
-    window.addEventListener('storage', onStorageSync);
-
     return () => {
       mounted = false;
-      sub.subscription.unsubscribe();
-      window.removeEventListener('storage', onStorageSync);
+      unsubscribe();
       fetchAbortRef.current?.abort();
     };
-  }, [supabase, clearAccountState, loadSnapshotForUser]);
+  }, [firebase, clearAccountState, loadSnapshotForUser]);
 
   const getBookBySlug = useCallback(
     (slug: string | undefined): BookItem | undefined => {
@@ -403,73 +407,98 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [catalogue],
   );
 
-  const resolveBookId = useCallback(
-    async (slug: string): Promise<string | null> => {
-      const fromCat = getBookBySlug(slug)?.id;
-      if (fromCat) return fromCat;
-      if (!supabase) return null;
-      const { data } = await supabase
-        .from('books')
-        .select('id')
-        .eq('slug', slug)
-        .maybeSingle();
-      return (data?.id as string | undefined) ?? null;
+  const getFreshIdToken = useCallback(
+    async (forceRefresh = false): Promise<string | null> => {
+      const current = firebase?.auth.currentUser ?? authUser;
+      if (!current) return null;
+      try {
+        return await current.getIdToken(forceRefresh);
+      } catch {
+        return null;
+      }
     },
-    [getBookBySlug, supabase],
+    [firebase, authUser],
   );
-
-  const getFreshAccessToken = useCallback(async (): Promise<string | null> => {
-    if (!supabase) return null;
-    const { data } = await supabase.auth.getSession();
-    return data.session?.access_token ?? session?.access_token ?? null;
-  }, [supabase, session?.access_token]);
 
   const refreshAccountSnapshot = useCallback(async () => {
-    if (!supabase || !session?.user) return;
-    await loadSnapshotForUser(session);
-  }, [supabase, session, loadSnapshotForUser]);
+    const current = firebase?.auth.currentUser ?? authUser;
+    if (!firebase || !current) return;
+    await loadSnapshotForUser(current, false);
+  }, [firebase, authUser, loadSnapshotForUser]);
 
   const signInWithGoogle = useCallback(
-    async (returnTo?: string): Promise<{ error?: string }> => {
-      if (!supabase) {
-        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+    async (returnTo?: string): Promise<{ error?: string; redirected?: boolean }> => {
+      if (!firebase) {
+        return { error: firebaseConfigError || 'Firebase is not configured yet.' };
       }
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: buildOAuthCallbackUrl(returnTo),
-          queryParams: {
-            prompt: 'select_account',
-          },
-        },
-      });
-      if (error) {
-        return { error: error.message };
+      try {
+        const res = await signInWithPopup(firebase.auth, firebase.googleProvider);
+        if (res.user) {
+          await loadSnapshotForUser(res.user, true);
+        }
+        return {};
+      } catch (err) {
+        const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+        if (code === 'auth/popup-blocked') {
+          try {
+            window.sessionStorage.setItem(
+              'chitrayan.fb.returnTo',
+              sanitizeReturnTo(returnTo, '/my-books'),
+            );
+          } catch {
+            // Ignore sessionStorage restrictions.
+          }
+          await signInWithRedirect(firebase.auth, firebase.googleProvider);
+          return { redirected: true };
+        }
+        return { error: formatFirebaseAuthError(err) };
+      }
+    },
+    [firebase, firebaseConfigError, loadSnapshotForUser],
+  );
+
+  const completeRedirectIfPresent = useCallback(async (): Promise<{
+    returnTo?: string;
+    error?: string;
+  }> => {
+    if (!firebase) return {};
+    try {
+      const result = await getRedirectResult(firebase.auth);
+      if (result?.user) {
+        await loadSnapshotForUser(result.user, true);
+        let returnTo = '/my-books';
+        try {
+          returnTo = sanitizeReturnTo(window.sessionStorage.getItem('chitrayan.fb.returnTo'), '/my-books');
+          window.sessionStorage.removeItem('chitrayan.fb.returnTo');
+        } catch {
+          // Ignore storage error.
+        }
+        return { returnTo };
       }
       return {};
-    },
-    [supabase, supabaseConfigError],
-  );
+    } catch (err) {
+      return { error: formatFirebaseAuthError(err) };
+    }
+  }, [firebase, loadSnapshotForUser]);
 
   const signInWithPassword = useCallback(
     async (email: string, password: string): Promise<{ error?: string }> => {
-      if (!supabase) {
-        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+      if (!firebase) {
+        return { error: firebaseConfigError || 'Firebase is not configured yet.' };
       }
-      const cleanEmail = email.trim().toLowerCase();
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
-      if (error) {
-        return { error: error.message };
+      try {
+        const cred = await signInWithEmailAndPassword(
+          firebase.auth,
+          email.trim().toLowerCase(),
+          password,
+        );
+        await loadSnapshotForUser(cred.user, true);
+        return {};
+      } catch (err) {
+        return { error: formatFirebaseAuthError(err) };
       }
-      if (data.session) {
-        await loadSnapshotForUser(data.session);
-      }
-      return {};
     },
-    [supabase, supabaseConfigError, loadSnapshotForUser],
+    [firebase, firebaseConfigError, loadSnapshotForUser],
   );
 
   const signUpWithEmail = useCallback(
@@ -478,163 +507,149 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       password: string;
       displayName: string;
       returnTo?: string;
-    }): Promise<{ error?: string; needsEmailVerification?: boolean }> => {
-      if (!supabase) {
-        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+    }): Promise<{ error?: string; verificationSent?: boolean }> => {
+      if (!firebase) {
+        return { error: firebaseConfigError || 'Firebase is not configured yet.' };
       }
-      const cleanEmail = params.email.trim().toLowerCase();
-      const cleanName = params.displayName.trim();
-      const { data, error } = await supabase.auth.signUp({
-        email: cleanEmail,
-        password: params.password,
-        options: {
-          emailRedirectTo: buildOAuthCallbackUrl(params.returnTo),
-          data: {
-            full_name: cleanName || cleanEmail.split('@')[0],
-          },
-        },
-      });
-      if (error) {
-        return { error: error.message };
+      try {
+        const cred = await createUserWithEmailAndPassword(
+          firebase.auth,
+          params.email.trim().toLowerCase(),
+          params.password,
+        );
+        const name = params.displayName.trim() || params.email.split('@')[0];
+        await updateProfile(cred.user, { displayName: name });
+        let verificationSent = false;
+        try {
+          await sendEmailVerification(cred.user, {
+            url: buildActionContinueUrl(params.returnTo || '/my-books'),
+          });
+          verificationSent = true;
+        } catch {
+          verificationSent = false;
+        }
+        await loadSnapshotForUser(cred.user, true);
+        return { verificationSent };
+      } catch (err) {
+        return { error: formatFirebaseAuthError(err) };
       }
-      if (data.session) {
-        await loadSnapshotForUser(data.session);
-        return { needsEmailVerification: false };
-      }
-      return { needsEmailVerification: true };
     },
-    [supabase, supabaseConfigError, loadSnapshotForUser],
+    [firebase, firebaseConfigError, loadSnapshotForUser],
   );
+
+  const resendVerificationEmail = useCallback(async (): Promise<{ error?: string }> => {
+    const user = firebase?.auth.currentUser ?? authUser;
+    if (!firebase || !user) return { error: 'Please sign in first.' };
+    try {
+      await sendEmailVerification(user, { url: buildActionContinueUrl('/my-books') });
+      showToast('Verification email sent. Check your inbox.');
+      return {};
+    } catch (err) {
+      return { error: formatFirebaseAuthError(err) };
+    }
+  }, [firebase, authUser, showToast]);
+
+  const refreshEmailVerification = useCallback(async (): Promise<boolean> => {
+    const user = firebase?.auth.currentUser ?? authUser;
+    if (!firebase || !user) return false;
+    await reload(user);
+    await loadSnapshotForUser(user, true);
+    return Boolean(user.emailVerified);
+  }, [firebase, authUser, loadSnapshotForUser]);
 
   const requestPasswordReset = useCallback(
     async (email: string): Promise<{ error?: string }> => {
-      if (!supabase) {
-        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
+      if (!firebase) {
+        return { error: firebaseConfigError || 'Firebase is not configured yet.' };
       }
-      const cleanEmail = email.trim().toLowerCase();
-      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: buildPasswordResetRedirectUrl(),
-      });
-      if (error) {
-        return { error: error.message };
-      }
-      return {};
-    },
-    [supabase, supabaseConfigError],
-  );
-
-  const updatePassword = useCallback(
-    async (newPassword: string): Promise<{ error?: string }> => {
-      if (!supabase) {
-        return { error: supabaseConfigError || 'Supabase authentication is not configured yet.' };
-      }
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
-      if (error) {
-        return { error: error.message };
-      }
-      showToast('Password updated cleanly');
-      return {};
-    },
-    [supabase, supabaseConfigError, showToast],
-  );
-
-  const completeAuthCallback = useCallback(
-    async (
-      search: string,
-      hash: string,
-    ): Promise<{ returnTo: string; isRecovery: boolean; error?: string }> => {
-      const searchParams = new URLSearchParams(search);
-      const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
-      const rawNext = searchParams.get('next') || searchParams.get('returnTo');
-      const returnTo = sanitizeReturnTo(rawNext, '/my-books');
-      const isRecovery =
-        returnTo === '/auth/reset-password' ||
-        searchParams.get('type') === 'recovery' ||
-        hashParams.get('type') === 'recovery';
-
-      const oauthErr =
-        searchParams.get('error_description') ||
-        searchParams.get('error') ||
-        hashParams.get('error_description') ||
-        hashParams.get('error');
-      if (oauthErr) {
-        const lower = oauthErr.toLowerCase();
-        return {
-          returnTo,
-          isRecovery,
-          error:
-            lower.includes('access_denied') || lower.includes('denied')
-              ? 'Google sign-in consent was cancelled. No account session was created.'
-              : oauthErr,
-        };
-      }
-
-      if (!supabase) {
-        return {
-          returnTo,
-          isRecovery,
-          error: supabaseConfigError || 'Supabase authentication is not configured yet.',
-        };
-      }
-
-      const code = searchParams.get('code');
-      const tokenHash = searchParams.get('token_hash');
-      const otpType = searchParams.get('type') as
-        | 'signup'
-        | 'recovery'
-        | 'email'
-        | 'invite'
-        | 'email_change'
-        | null;
-
-      if (code) {
-        const { data, error } = await supabase.auth.exchangeCodeForSession(code);
-        if (error) {
-          return { returnTo, isRecovery, error: error.message };
-        }
-        if (data.session) {
-          await loadSnapshotForUser(data.session);
-        }
-        return { returnTo, isRecovery };
-      }
-
-      if (tokenHash && otpType) {
-        const { data, error } = await supabase.auth.verifyOtp({
-          token_hash: tokenHash,
-          type: otpType,
+      try {
+        await sendPasswordResetEmail(firebase.auth, email.trim().toLowerCase(), {
+          url: buildActionContinueUrl('/sign-in'),
         });
-        if (error) {
-          return { returnTo, isRecovery, error: error.message };
-        }
-        if (data.session) {
-          await loadSnapshotForUser(data.session);
-        }
-        return { returnTo, isRecovery };
+        return {};
+      } catch (err) {
+        return { error: formatFirebaseAuthError(err) };
       }
-
-      const { data } = await supabase.auth.getSession();
-      if (data.session) {
-        await loadSnapshotForUser(data.session);
-        return { returnTo, isRecovery };
-      }
-
-      return {
-        returnTo,
-        isRecovery,
-        error: 'Authorization callback did not return a valid session.',
-      };
     },
-    [supabase, supabaseConfigError, loadSnapshotForUser],
+    [firebase, firebaseConfigError],
+  );
+
+  const confirmOobPasswordReset = useCallback(
+    async (oobCode: string, newPassword: string): Promise<{ error?: string }> => {
+      if (!firebase) return { error: 'Firebase is not configured yet.' };
+      try {
+        await verifyPasswordResetCode(firebase.auth, oobCode);
+        await confirmPasswordReset(firebase.auth, oobCode, newPassword);
+        showToast('Password has been reset. Please sign in with your new password.');
+        return {};
+      } catch (err) {
+        return { error: formatFirebaseAuthError(err) };
+      }
+    },
+    [firebase, showToast],
+  );
+
+  const verifyOobEmailCode = useCallback(
+    async (oobCode: string): Promise<{ error?: string }> => {
+      if (!firebase) return { error: 'Firebase is not configured yet.' };
+      try {
+        await applyActionCode(firebase.auth, oobCode);
+        if (firebase.auth.currentUser) {
+          await reload(firebase.auth.currentUser);
+          await loadSnapshotForUser(firebase.auth.currentUser, true);
+        }
+        showToast('Email verified cleanly!');
+        return {};
+      } catch (err) {
+        return { error: formatFirebaseAuthError(err) };
+      }
+    },
+    [firebase, loadSnapshotForUser, showToast],
+  );
+
+  const updateSignedInPassword = useCallback(
+    async (newPassword: string): Promise<{ error?: string }> => {
+      const user = firebase?.auth.currentUser ?? authUser;
+      if (!firebase || !user) return { error: 'Sign in required.' };
+      try {
+        await firebaseUpdatePassword(user, newPassword);
+        showToast('Password updated cleanly.');
+        return {};
+      } catch (err) {
+        return { error: formatFirebaseAuthError(err) };
+      }
+    },
+    [firebase, authUser, showToast],
   );
 
   const signOut = useCallback(async () => {
     authEpochRef.current += 1;
     clearAccountState();
-    if (supabase) {
-      await supabase.auth.signOut().catch(() => {});
+    if (firebase) {
+      await firebaseSignOut(firebase.auth).catch(() => {});
     }
     showToast('Signed out cleanly');
-  }, [supabase, clearAccountState, showToast]);
+  }, [firebase, clearAccountState, showToast]);
+
+  const deleteAccount = useCallback(async (): Promise<{
+    error?: string;
+    requiresRecentLogin?: boolean;
+  }> => {
+    const token = await getFreshIdToken(true);
+    if (!token) {
+      return { error: 'Please sign in first.' };
+    }
+    const res = await apiDeleteAccount(token);
+    if (!res.ok) {
+      return {
+        error: res.message,
+        requiresRecentLogin: res.code === 'RECENT_AUTH_REQUIRED',
+      };
+    }
+    await signOut();
+    showToast('Your Chitrayan account was deleted.');
+    return {};
+  }, [getFreshIdToken, signOut, showToast]);
 
   const ownedSlugs = useMemo(
     () =>
@@ -663,46 +678,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const toggleWishlist = useCallback(
     async (slug: string) => {
-      if (!supabase || !authUser) {
+      if (!firebase || !authUser) {
         showToast('Sign in to save books to your wishlist');
         return;
       }
       const book = getBookBySlug(slug);
-      const bookId = await resolveBookId(slug);
-      if (!bookId) {
-        showToast('Book record unavailable in database yet.');
-        return;
-      }
-
+      const bookId = book?.id || slug;
       const currentlySaved = wishlistSlugs.includes(slug);
+      const ref = doc(firebase.db, 'users', authUser.uid, 'wishlist', bookId);
+
       if (currentlySaved) {
         setWishlistSlugs((prev) => prev.filter((s) => s !== slug));
-        const { error } = await supabase
-          .from('wishlists')
-          .delete()
-          .eq('user_id', authUser.id)
-          .eq('book_id', bookId);
-        if (error) {
+        try {
+          await deleteDoc(ref);
+          showToast(`Removed "${book?.title ?? slug}" from wishlist`);
+        } catch {
           setWishlistSlugs((prev) => (prev.includes(slug) ? prev : [slug, ...prev]));
           showToast('Unable to remove from wishlist right now.');
-          return;
         }
-        showToast(`Removed "${book?.title ?? slug}" from wishlist`);
       } else {
         setWishlistSlugs((prev) => [slug, ...prev.filter((s) => s !== slug)]);
-        const { error } = await supabase.from('wishlists').insert({
-          user_id: authUser.id,
-          book_id: bookId,
-        });
-        if (error) {
+        try {
+          await setDoc(ref, {
+            bookId,
+            bookSlug: slug,
+            addedAt: new Date().toISOString(),
+          });
+          showToast(`Saved "${book?.title ?? slug}" to wishlist`);
+        } catch {
           setWishlistSlugs((prev) => prev.filter((s) => s !== slug));
           showToast('Unable to save to wishlist right now.');
-          return;
         }
-        showToast(`Saved "${book?.title ?? slug}" to wishlist`);
       }
     },
-    [supabase, authUser, getBookBySlug, resolveBookId, wishlistSlugs, showToast],
+    [firebase, authUser, getBookBySlug, wishlistSlugs, showToast],
   );
 
   const getReadingProgress = useCallback(
@@ -723,8 +732,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const setLastReadPage = useCallback(
     async (slug: string, page: number) => {
-      if (!supabase || !authUser || !isBookOwned(slug)) return;
+      if (!firebase || !authUser || !isBookOwned(slug)) return;
       const book = getBookBySlug(slug);
+      const bookId = book?.id || slug;
       const totalPages = book?.totalPages || 10;
       const safePage = Math.max(1, Math.min(totalPages, page));
       const nowIso = new Date().toISOString();
@@ -734,24 +744,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         [slug]: { lastPage: safePage, totalPages, updatedAtIso: nowIso },
       }));
 
-      const bookId = await resolveBookId(slug);
-      if (!bookId) return;
-
-      const { error } = await supabase.from('reading_progress').upsert(
-        {
-          user_id: authUser.id,
-          book_id: bookId,
-          last_page: safePage,
-          completed_at: safePage >= totalPages ? nowIso : null,
-        },
-        { onConflict: 'user_id,book_id' },
-      );
-
-      if (error) {
-        console.error('[store] failed updating reading_progress', error.message);
+      try {
+        await setDoc(
+          doc(firebase.db, 'users', authUser.uid, 'readingProgress', bookId),
+          {
+            bookId,
+            bookSlug: slug,
+            lastPage: safePage,
+            totalPages,
+            completedAt: safePage >= totalPages ? nowIso : null,
+            updatedAt: nowIso,
+          },
+          { merge: true },
+        );
+      } catch (err) {
+        console.error('[store] failed updating Firestore readingProgress', err);
       }
     },
-    [supabase, authUser, isBookOwned, getBookBySlug, resolveBookId],
+    [firebase, authUser, isBookOwned, getBookBySlug],
   );
 
   const resetReadingProgress = useCallback(
@@ -771,14 +781,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const togglePageBookmark = useCallback(
     async (slug: string, page: number) => {
-      if (!supabase || !authUser || !isBookOwned(slug)) {
+      if (!firebase || !authUser || !isBookOwned(slug)) {
         showToast('Purchase this edition to save personal page bookmarks.');
         return;
       }
 
-      const bookId = await resolveBookId(slug);
-      if (!bookId) return;
-
+      const bookId = getBookBySlug(slug)?.id || slug;
+      const bookmarkId = `${bookId}_${page}`;
+      const ref = doc(firebase.db, 'users', authUser.uid, 'bookmarks', bookmarkId);
       const currentMarks = bookmarksByBook[slug] ?? [];
       const exists = currentMarks.includes(page);
 
@@ -787,43 +797,39 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...prev,
           [slug]: (prev[slug] ?? []).filter((p) => p !== page),
         }));
-        const { error } = await supabase
-          .from('bookmarks')
-          .delete()
-          .eq('user_id', authUser.id)
-          .eq('book_id', bookId)
-          .eq('page_number', page);
-        if (error) {
+        try {
+          await deleteDoc(ref);
+          showToast(`Removed bookmark on page ${page}`);
+        } catch {
           setBookmarksByBook((prev) => ({
             ...prev,
             [slug]: Array.from(new Set([...(prev[slug] ?? []), page])).sort((a, b) => a - b),
           }));
           showToast('Could not remove bookmark.');
-          return;
         }
-        showToast(`Removed bookmark on page ${page}`);
       } else {
         setBookmarksByBook((prev) => ({
           ...prev,
           [slug]: Array.from(new Set([...(prev[slug] ?? []), page])).sort((a, b) => a - b),
         }));
-        const { error } = await supabase.from('bookmarks').insert({
-          user_id: authUser.id,
-          book_id: bookId,
-          page_number: page,
-        });
-        if (error) {
+        try {
+          await setDoc(ref, {
+            bookId,
+            bookSlug: slug,
+            pageNumber: page,
+            createdAt: new Date().toISOString(),
+          });
+          showToast(`Bookmarked page ${page}`);
+        } catch {
           setBookmarksByBook((prev) => ({
             ...prev,
             [slug]: (prev[slug] ?? []).filter((p) => p !== page),
           }));
           showToast('Could not save bookmark.');
-          return;
         }
-        showToast(`Bookmarked page ${page}`);
       }
     },
-    [supabase, authUser, isBookOwned, resolveBookId, bookmarksByBook, showToast],
+    [firebase, authUser, isBookOwned, getBookBySlug, bookmarksByBook, showToast],
   );
 
   const getOrderById = useCallback(
@@ -842,29 +848,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [authUser, orders],
   );
 
+  const callWithAuthRetry = useCallback(
+    async <T extends { ok: true }>(
+      fn: (token: string) => Promise<T | ApiErrorResult>,
+    ): Promise<T | ApiErrorResult> => {
+      const token = await getFreshIdToken(false);
+      if (!token) {
+        return { ok: false, status: 401, code: 'UNAUTHORIZED', message: 'Please sign in first.' };
+      }
+      const res = await fn(token);
+      if (!res.ok && res.status === 401) {
+        const refreshed = await getFreshIdToken(true);
+        if (refreshed) {
+          const retry = await fn(refreshed);
+          if (!retry.ok && retry.status === 401) {
+            await signOut();
+          }
+          return retry;
+        }
+        await signOut();
+      }
+      return res;
+    },
+    [getFreshIdToken, signOut],
+  );
+
   const startCheckoutOrder = useCallback(
     async (slug: string): Promise<CreateOrderSuccess | ApiErrorResult> => {
-      const token = await getFreshAccessToken();
-      if (!token) {
-        return {
-          ok: false,
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'Please sign in before continuing to checkout.',
-        };
-      }
       setIsProcessingCheckout(true);
       try {
-        const res = await apiCreateOrder(token, slug);
-        if (res.ok) {
-          await refreshAccountSnapshot();
-        }
+        const res = await callWithAuthRetry((token) => apiCreateOrder(token, slug));
+        if (res.ok) await refreshAccountSnapshot();
         return res;
       } finally {
         setIsProcessingCheckout(false);
       }
     },
-    [getFreshAccessToken, refreshAccountSnapshot],
+    [callWithAuthRetry, refreshAccountSnapshot],
   );
 
   const verifyCheckoutPayment = useCallback(
@@ -874,43 +894,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       razorpay_payment_id: string;
       razorpay_signature: string;
     }): Promise<VerifyPaymentSuccess | ApiErrorResult> => {
-      const token = await getFreshAccessToken();
-      if (!token) {
-        return {
-          ok: false,
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'Session expired. Sign in again to verify payment.',
-        };
-      }
       setIsProcessingCheckout(true);
       try {
-        const res = await apiVerifyPayment(token, payload);
+        const res = await callWithAuthRetry((token) => apiVerifyPayment(token, payload));
         await refreshAccountSnapshot();
         return res;
       } finally {
         setIsProcessingCheckout(false);
       }
     },
-    [getFreshAccessToken, refreshAccountSnapshot],
+    [callWithAuthRetry, refreshAccountSnapshot],
   );
 
   const cancelCheckoutOrder = useCallback(
     async (orderId: string, reason?: string): Promise<boolean> => {
-      const token = await getFreshAccessToken();
-      if (!token) return false;
-      const res = await apiCancelOrder(token, orderId, reason);
+      const res = await callWithAuthRetry((token) => apiCancelOrder(token, orderId, reason));
       await refreshAccountSnapshot();
       return res.ok;
     },
-    [getFreshAccessToken, refreshAccountSnapshot],
+    [callWithAuthRetry, refreshAccountSnapshot],
   );
 
   const reconcileCheckoutOrder = useCallback(
     async (orderId: string): Promise<string | null> => {
-      const token = await getFreshAccessToken();
-      if (!token) return null;
-      const res = await apiReconcileOrder(token, orderId);
+      const res = await callWithAuthRetry((token) => apiReconcileOrder(token, orderId));
       await refreshAccountSnapshot();
       if (res.ok) {
         showToast(
@@ -923,55 +930,65 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       showToast(res.message);
       return null;
     },
-    [getFreshAccessToken, refreshAccountSnapshot, showToast],
+    [callWithAuthRetry, refreshAccountSnapshot, showToast],
   );
 
   const loadEntitledBookPages = useCallback(
     async (slug: string, signal?: AbortSignal): Promise<ReaderPagesSuccess | ApiErrorResult> => {
-      const token = await getFreshAccessToken();
-      if (!token) {
-        return {
-          ok: false,
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'Sign in required to read full story pages.',
-        };
-      }
-      return apiFetchReaderPages(token, slug, signal);
+      return callWithAuthRetry((token) => apiFetchReaderPages(token, slug, signal));
     },
-    [getFreshAccessToken],
+    [callWithAuthRetry],
   );
 
   const getProtectedDownloadUrl = useCallback(
     async (slug: string, signal?: AbortSignal): Promise<DownloadUrlSuccess | ApiErrorResult> => {
-      const token = await getFreshAccessToken();
-      if (!token) {
-        return {
-          ok: false,
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'Sign in required to download your purchased eBook.',
-        };
-      }
-      return apiFetchDownloadUrl(token, slug, signal);
+      return callWithAuthRetry((token) => apiFetchDownloadUrl(token, slug, signal));
     },
-    [getFreshAccessToken],
+    [callWithAuthRetry],
   );
 
   const loadAdminOverview = useCallback(
     async (signal?: AbortSignal): Promise<AdminOverviewSuccess | ApiErrorResult> => {
-      const token = await getFreshAccessToken();
-      if (!token) {
-        return {
-          ok: false,
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'Admin sign in required.',
-        };
-      }
-      return apiFetchAdminOverview(token, signal);
+      return callWithAuthRetry((token) => apiFetchAdminOverview(token, signal));
     },
-    [getFreshAccessToken],
+    [callWithAuthRetry],
+  );
+
+  const upsertAdminBook = useCallback(
+    async (payload: Record<string, unknown>): Promise<{ ok: true } | ApiErrorResult> => {
+      const res = await callWithAuthRetry((token) => apiAdminUpsertBook(token, payload));
+      if (res.ok) {
+        await refreshCatalogue();
+        return { ok: true };
+      }
+      return res;
+    },
+    [callWithAuthRetry, refreshCatalogue],
+  );
+
+  const upsertAdminChapter = useCallback(
+    async (payload: Record<string, unknown>): Promise<{ ok: true } | ApiErrorResult> => {
+      const res = await callWithAuthRetry((token) => apiAdminUpsertChapter(token, payload));
+      if (res.ok) {
+        await refreshCatalogue();
+        return { ok: true };
+      }
+      return res;
+    },
+    [callWithAuthRetry, refreshCatalogue],
+  );
+
+  const updateAdminUser = useCallback(
+    async (payload: {
+      targetUid: string;
+      role?: AccountRole;
+      disabled?: boolean;
+    }): Promise<{ ok: true } | ApiErrorResult> => {
+      const res = await callWithAuthRetry((token) => apiAdminUpdateUser(token, payload));
+      if (res.ok) return { ok: true };
+      return res;
+    },
+    [callWithAuthRetry],
   );
 
   const value = useMemo<StoreContextValue>(
@@ -979,14 +996,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       authReady,
       isLoadingAccount,
       isSignedIn: Boolean(authUser),
-      userId: authUser?.id ?? null,
+      userId: authUser?.uid ?? null,
       readerName: deriveDisplayName(authUser, profile),
       readerEmail: authUser?.email ?? null,
-      readerAvatarUrl:
-        profile?.avatarUrl ?? (authUser?.user_metadata?.avatar_url as string | undefined) ?? null,
+      readerAvatarUrl: profile?.photoURL ?? authUser?.photoURL ?? null,
+      emailVerified: Boolean(authUser?.emailVerified || profile?.emailVerified),
       accountRole: profile?.role ?? 'reader',
-      supabaseConfigured,
-      supabaseConfigError,
+      firebaseConfigured,
+      firebaseConfigError,
       backendHealth,
       catalogue,
       getBookBySlug,
@@ -1001,9 +1018,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       signInWithGoogle,
       signInWithPassword,
       signUpWithEmail,
+      resendVerificationEmail,
+      refreshEmailVerification,
       requestPasswordReset,
-      updatePassword,
-      completeAuthCallback,
+      confirmOobPasswordReset,
+      verifyOobEmailCode,
+      updateSignedInPassword,
+      completeRedirectIfPresent,
+      deleteAccount,
       signOut,
       isBookOwned,
       isWishlisted,
@@ -1016,6 +1038,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       getOrderById,
       getActivePendingOrderForBook,
       refreshAccountSnapshot,
+      refreshCatalogue,
       refreshBackendHealth,
       startCheckoutOrder,
       verifyCheckoutPayment,
@@ -1024,14 +1047,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       loadEntitledBookPages,
       getProtectedDownloadUrl,
       loadAdminOverview,
+      upsertAdminBook,
+      upsertAdminChapter,
+      updateAdminUser,
     }),
     [
       authReady,
       isLoadingAccount,
       authUser,
       profile,
-      supabaseConfigured,
-      supabaseConfigError,
+      firebaseConfigured,
+      firebaseConfigError,
       backendHealth,
       catalogue,
       getBookBySlug,
@@ -1046,9 +1072,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       signInWithGoogle,
       signInWithPassword,
       signUpWithEmail,
+      resendVerificationEmail,
+      refreshEmailVerification,
       requestPasswordReset,
-      updatePassword,
-      completeAuthCallback,
+      confirmOobPasswordReset,
+      verifyOobEmailCode,
+      updateSignedInPassword,
+      completeRedirectIfPresent,
+      deleteAccount,
       signOut,
       isBookOwned,
       isWishlisted,
@@ -1061,6 +1092,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       getOrderById,
       getActivePendingOrderForBook,
       refreshAccountSnapshot,
+      refreshCatalogue,
       refreshBackendHealth,
       startCheckoutOrder,
       verifyCheckoutPayment,
@@ -1069,6 +1101,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       loadEntitledBookPages,
       getProtectedDownloadUrl,
       loadAdminOverview,
+      upsertAdminBook,
+      upsertAdminChapter,
+      updateAdminUser,
     ],
   );
 

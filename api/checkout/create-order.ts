@@ -2,22 +2,22 @@ import crypto from 'node:crypto';
 import {
   enforceRateLimit,
   getClientIp,
-  getSupabaseAdmin,
-  hasSupabaseServerConfig,
+  getFirebaseAdmin,
+  hasFirebaseServerConfig,
   jsonNoStore,
   readJsonBody,
   requireAuthUser,
   SLUG_PATTERN,
-} from '../_lib/supabaseAdmin.js';
+} from '../_lib/firebaseAdmin.js';
 import { getRazorpayClient, isRazorpayConfigured } from '../_lib/razorpayClient.js';
 
 export async function POST(request: Request): Promise<Response> {
-  if (!hasSupabaseServerConfig()) {
+  if (!hasFirebaseServerConfig()) {
     return jsonNoStore(
       {
         ok: false,
         code: 'BACKEND_NOT_CONFIGURED',
-        message: 'Supabase backend environment variables are not configured yet.',
+        message: 'Firebase backend environment variables are not configured yet.',
       },
       503,
     );
@@ -25,39 +25,40 @@ export async function POST(request: Request): Promise<Response> {
 
   let admin;
   try {
-    admin = getSupabaseAdmin();
+    admin = getFirebaseAdmin();
   } catch (err) {
-    console.error('[api/checkout/create-order] supabase init error', err);
+    console.error('[api/checkout/create-order] firebase init error', err);
     return jsonNoStore(
       {
         ok: false,
         code: 'BACKEND_NOT_CONFIGURED',
-        message: 'Supabase backend environment variables are not configured yet.',
+        message: 'Firebase backend environment variables are not configured yet.',
       },
       503,
     );
   }
 
-  const auth = await requireAuthUser(request, admin);
-  if ('response' in auth) return auth.response;
-  const { user } = auth.ctx;
+  const authRes = await requireAuthUser(request, admin);
+  if ('response' in authRes) return authRes.response;
+  const { uid } = authRes.ctx;
 
   const ip = getClientIp(request);
-  const limitedUser = await enforceRateLimit(admin, `create-order:u:${user.id}`, 15, 60);
+  const limitedUser = await enforceRateLimit(admin.db, `create-order:u:${uid}`, 15, 60);
   if (limitedUser) return limitedUser;
-  const limitedIp = await enforceRateLimit(admin, `create-order:ip:${ip}`, 30, 60);
+  const limitedIp = await enforceRateLimit(admin.db, `create-order:ip:${ip}`, 30, 60);
   if (limitedIp) return limitedIp;
 
   const bodyRes = await readJsonBody(request, 8192);
   if ('response' in bodyRes) return bodyRes.response;
   const body = bodyRes.data;
 
-  // Reject attempts to pass pricing, currency, ownership, or user identity from client.
+  // Reject client price, currency, uid, or status manipulation cleanly.
   if (
     body.amountPaise !== undefined ||
     body.pricePaise !== undefined ||
     body.amount !== undefined ||
     body.currency !== undefined ||
+    body.uid !== undefined ||
     body.userId !== undefined ||
     body.status !== undefined
   ) {
@@ -65,21 +66,23 @@ export async function POST(request: Request): Promise<Response> {
       {
         ok: false,
         code: 'CLIENT_PRICE_FORBIDDEN',
-        message: 'Pricing, currency, and account identity are derived exclusively by the server.',
+        message: 'Pricing, currency, and account identity are enforced exclusively by the server.',
       },
       400,
     );
   }
 
-  const rawSlug = typeof body.bookSlug === 'string' ? body.bookSlug : typeof body.slug === 'string' ? body.slug : '';
+  const rawSlug =
+    typeof body.bookSlug === 'string'
+      ? body.bookSlug
+      : typeof body.slug === 'string'
+        ? body.slug
+        : '';
   const bookSlug = rawSlug.trim().toLowerCase();
+
   if (!SLUG_PATTERN.test(bookSlug)) {
     return jsonNoStore(
-      {
-        ok: false,
-        code: 'INVALID_BOOK_SLUG',
-        message: 'Invalid book identifier.',
-      },
+      { ok: false, code: 'INVALID_BOOK_SLUG', message: 'Invalid book identifier.' },
       400,
     );
   }
@@ -90,42 +93,24 @@ export async function POST(request: Request): Promise<Response> {
         ok: false,
         code: 'PAYMENT_NOT_CONFIGURED',
         message:
-          'Razorpay Test Mode credentials are not configured yet. Checkout is temporarily disabled and no order or access was created.',
+          'Razorpay Test Mode credentials are not configured yet. Checkout is temporarily disabled and no ownership was granted.',
       },
       503,
     );
   }
 
-  const { data: book, error: bookErr } = await admin
-    .from('books')
-    .select('id, slug, title, price_paise, currency, availability, is_published')
-    .eq('slug', bookSlug)
-    .eq('is_published', true)
-    .maybeSingle();
+  const { db } = admin;
+  const bookSnap = await db.collection('books').doc(bookSlug).get();
+  const book = bookSnap.data();
 
-  if (bookErr) {
-    console.error('[api/checkout/create-order] book lookup error', {
-      bookSlug,
-      message: bookErr.message,
-    });
-    return jsonNoStore(
-      {
-        ok: false,
-        code: 'BOOK_LOOKUP_FAILED',
-        message: 'Unable to load book details right now.',
-      },
-      500,
-    );
-  }
-
-  if (!book) {
+  if (!bookSnap.exists || !book || book.published !== true) {
     return jsonNoStore(
       { ok: false, code: 'BOOK_NOT_FOUND', message: 'Requested book was not found.' },
       404,
     );
   }
 
-  if (book.availability !== 'available' || !book.price_paise || book.price_paise <= 0) {
+  if (book.availability !== 'available' || !book.pricePaise || Number(book.pricePaise) <= 0) {
     return jsonNoStore(
       {
         ok: false,
@@ -136,62 +121,86 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const { data: existingEntitlement, error: entErr } = await admin
-    .from('entitlements')
-    .select('id')
-    .eq('user_id', user.id)
-    .eq('book_id', book.id)
-    .eq('status', 'active')
-    .is('revoked_at', null)
-    .maybeSingle();
+  const pricePaise = Number(book.pricePaise);
+  const currency = String(book.currency || 'INR');
 
-  if (entErr) {
-    console.error('[api/checkout/create-order] entitlement lookup error', {
-      userId: user.id,
-      bookId: book.id,
-      message: entErr.message,
-    });
-    return jsonNoStore(
-      { ok: false, code: 'ENTITLEMENT_CHECK_FAILED', message: 'Unable to verify ownership status.' },
-      500,
+  // Atomically check entitlement & reuse/lock single pending order per (uid, book).
+  const txResult = await db.runTransaction(async (tx) => {
+    const entSnap = await tx.get(
+      db.collection('users').doc(uid).collection('entitlements').doc(bookSlug),
     );
-  }
+    const ent = entSnap.data();
+    if (entSnap.exists && ent?.status === 'active' && !ent?.revokedAt) {
+      return { kind: 'already_owned' as const };
+    }
 
-  if (existingEntitlement) {
+    const pendingSnap = await tx.get(
+      db
+        .collection('orders')
+        .where('uid', '==', uid)
+        .where('bookId', '==', bookSlug)
+        .where('status', '==', 'pending')
+        .limit(1),
+    );
+
+    if (!pendingSnap.empty) {
+      const docSnap = pendingSnap.docs[0];
+      const existing = docSnap.data();
+      if (existing.providerOrderId) {
+        return {
+          kind: 'reused' as const,
+          orderId: docSnap.id,
+          data: existing,
+        };
+      }
+      return {
+        kind: 'pending_uninitialized' as const,
+        orderId: docSnap.id,
+        data: existing,
+      };
+    }
+
+    const newOrderId = crypto.randomUUID();
+    const receipt = `ch_${crypto.randomBytes(12).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const orderPayload = {
+      id: newOrderId,
+      uid,
+      bookId: bookSlug,
+      bookSlug,
+      bookTitle: String(book.title),
+      amountPaise: pricePaise,
+      currency,
+      status: 'pending',
+      provider: 'razorpay',
+      providerOrderId: null,
+      providerPaymentId: null,
+      receipt,
+      failureReason: null,
+      paidAt: null,
+      refundedAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    tx.set(db.collection('orders').doc(newOrderId), orderPayload);
+    return {
+      kind: 'created' as const,
+      orderId: newOrderId,
+      data: orderPayload,
+    };
+  });
+
+  if (txResult.kind === 'already_owned') {
     return jsonNoStore(
-      {
-        ok: false,
-        code: 'ALREADY_OWNED',
-        message: 'You already own this edition in My Books.',
-      },
+      { ok: false, code: 'ALREADY_OWNED', message: 'You already own this edition in My Books.' },
       409,
     );
   }
 
   const { client: razorpay, keyId } = getRazorpayClient();
 
-  // Reuse an active pending order for this (user, book) to prevent duplicate checkouts.
-  const { data: pendingOrder, error: pendingErr } = await admin
-    .from('orders')
-    .select('id, provider_order_id, amount_paise, currency, status, receipt, created_at')
-    .eq('user_id', user.id)
-    .eq('book_id', book.id)
-    .eq('status', 'pending')
-    .maybeSingle();
-
-  if (pendingErr) {
-    console.error('[api/checkout/create-order] pending lookup failed', {
-      userId: user.id,
-      bookId: book.id,
-      message: pendingErr.message,
-    });
-    return jsonNoStore(
-      { ok: false, code: 'ORDER_LOOKUP_FAILED', message: 'Unable to check existing orders.' },
-      500,
-    );
-  }
-
-  if (pendingOrder && pendingOrder.provider_order_id) {
+  if (txResult.kind === 'reused') {
     return jsonNoStore(
       {
         ok: true,
@@ -199,121 +208,40 @@ export async function POST(request: Request): Promise<Response> {
         keyId,
         mode: 'test',
         order: {
-          id: pendingOrder.id,
-          providerOrderId: pendingOrder.provider_order_id,
-          bookSlug: book.slug,
-          bookTitle: book.title,
-          amountPaise: pendingOrder.amount_paise,
-          currency: pendingOrder.currency,
-          status: pendingOrder.status,
-          receipt: pendingOrder.receipt,
-          createdAtIso: pendingOrder.created_at,
+          id: txResult.orderId,
+          providerOrderId: String(txResult.data.providerOrderId),
+          bookSlug,
+          bookTitle: String(txResult.data.bookTitle || book.title),
+          amountPaise: Number(txResult.data.amountPaise),
+          currency: String(txResult.data.currency || 'INR'),
+          status: 'pending',
+          receipt: String(txResult.data.receipt),
+          createdAtIso: String(txResult.data.createdAt),
         },
       },
       200,
     );
   }
 
-  const receipt = pendingOrder?.receipt ?? `ch_${crypto.randomBytes(12).toString('hex')}`;
-  let orderRow = pendingOrder;
-
-  if (!orderRow) {
-    const { data: inserted, error: insertErr } = await admin
-      .from('orders')
-      .insert({
-        user_id: user.id,
-        book_id: book.id,
-        amount_paise: book.price_paise,
-        currency: book.currency,
-        status: 'pending',
-        provider: 'razorpay',
-        receipt,
-      })
-      .select('id, provider_order_id, amount_paise, currency, status, receipt, created_at')
-      .single();
-
-    if (insertErr || !inserted) {
-      // Handle rare concurrent double-click race on unique pending index gracefully
-      if (insertErr?.code === '23505') {
-        const { data: raceOrder } = await admin
-          .from('orders')
-          .select('id, provider_order_id, amount_paise, currency, status, receipt, created_at')
-          .eq('user_id', user.id)
-          .eq('book_id', book.id)
-          .eq('status', 'pending')
-          .maybeSingle();
-
-        if (raceOrder?.provider_order_id) {
-          return jsonNoStore(
-            {
-              ok: true,
-              reused: true,
-              keyId,
-              mode: 'test',
-              order: {
-                id: raceOrder.id,
-                providerOrderId: raceOrder.provider_order_id,
-                bookSlug: book.slug,
-                bookTitle: book.title,
-                amountPaise: raceOrder.amount_paise,
-                currency: raceOrder.currency,
-                status: raceOrder.status,
-                receipt: raceOrder.receipt,
-                createdAtIso: raceOrder.created_at,
-              },
-            },
-            200,
-          );
-        }
-      }
-
-      console.error('[api/checkout/create-order] order insert failed', {
-        userId: user.id,
-        bookId: book.id,
-        message: insertErr?.message,
-      });
-      return jsonNoStore(
-        { ok: false, code: 'ORDER_CREATE_FAILED', message: 'Unable to initiate order.' },
-        500,
-      );
-    }
-
-    orderRow = inserted;
-  }
+  const receipt = String(txResult.data.receipt);
 
   try {
     const rzpOrder = await razorpay.orders.create({
-      amount: book.price_paise,
-      currency: book.currency,
+      amount: pricePaise,
+      currency,
       receipt,
       notes: {
-        order_id: orderRow.id,
-        user_id: user.id,
-        book_id: book.id,
-        book_slug: book.slug,
+        order_id: txResult.orderId,
+        uid,
+        book_id: bookSlug,
+        book_slug: bookSlug,
       },
     });
 
-    const { error: updateErr } = await admin
-      .from('orders')
-      .update({
-        provider_order_id: rzpOrder.id,
-        metadata: {
-          razorpay_order_status: rzpOrder.status,
-        },
-      })
-      .eq('id', orderRow.id);
-
-    if (updateErr) {
-      console.error('[api/checkout/create-order] failed persisting provider_order_id', {
-        orderId: orderRow.id,
-        message: updateErr.message,
-      });
-      return jsonNoStore(
-        { ok: false, code: 'ORDER_PERSIST_FAILED', message: 'Unable to record gateway order ID.' },
-        500,
-      );
-    }
+    await db.collection('orders').doc(txResult.orderId).update({
+      providerOrderId: rzpOrder.id,
+      updatedAt: new Date().toISOString(),
+    });
 
     return jsonNoStore(
       {
@@ -322,33 +250,30 @@ export async function POST(request: Request): Promise<Response> {
         keyId,
         mode: 'test',
         order: {
-          id: orderRow.id,
+          id: txResult.orderId,
           providerOrderId: rzpOrder.id,
-          bookSlug: book.slug,
-          bookTitle: book.title,
-          amountPaise: orderRow.amount_paise,
-          currency: orderRow.currency,
-          status: orderRow.status,
-          receipt: orderRow.receipt,
-          createdAtIso: orderRow.created_at,
+          bookSlug,
+          bookTitle: String(book.title),
+          amountPaise: pricePaise,
+          currency,
+          status: 'pending',
+          receipt,
+          createdAtIso: String(txResult.data.createdAt),
         },
       },
       201,
     );
   } catch (err) {
-    console.error('[api/checkout/create-order] razorpay orders.create error', {
-      orderId: orderRow.id,
+    console.error('[api/checkout/create-order] razorpay orders.create failed', {
+      orderId: txResult.orderId,
       error: err instanceof Error ? err.message : String(err),
     });
 
-    await admin
-      .from('orders')
-      .update({
-        status: 'failed',
-        failure_reason: 'Gateway order initialization failed',
-      })
-      .eq('id', orderRow.id)
-      .eq('status', 'pending');
+    await db.collection('orders').doc(txResult.orderId).update({
+      status: 'failed',
+      failureReason: 'Gateway order initialization failed',
+      updatedAt: new Date().toISOString(),
+    });
 
     return jsonNoStore(
       {

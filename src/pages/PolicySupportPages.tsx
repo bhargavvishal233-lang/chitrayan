@@ -34,7 +34,7 @@ export const HelpPage: React.FC = () => {
         <p>
           Once payment is verified, stories unlock permanently under your signed-in account
           in <Link to="/my-books">My Books</Link> with per-account reading progress and
-          bookmarks stored securely in Supabase PostgreSQL.
+          bookmarks stored securely in Cloud Firestore.
         </p>
       ),
     },
@@ -203,11 +203,11 @@ export const PrivacyPage: React.FC = () => (
     sections={[
       {
         heading: '1. Account-isolated storage',
-        body: 'Your Chitrayan profile, orders, active entitlements, wishlist, reading progress, and bookmarks are stored under your unique account UUID in Supabase PostgreSQL protected by strict Row Level Security policies. No reading data is shared across different accounts on the same device.',
+        body: 'Your Chitrayan profile, orders, active entitlements, wishlist, reading progress, and bookmarks are stored under your unique Firebase UID in Cloud Firestore protected by deny-by-default Security Rules. No reading data is shared across different accounts on the same device.',
       },
       {
-        heading: '2. Authentication and payment metadata',
-        body: 'Sign-in uses Google OAuth 2.0 via Supabase PKCE or email/password authentication. Card, UPI, and netbanking details are processed strictly by Razorpay; Chitrayan stores only verified gateway order and payment reference IDs.',
+        heading: '2. Authentication, payments, and deletion',
+        body: 'Sign-in uses Google Sign-In or email/password via Firebase Authentication. Card, UPI, and netbanking details are processed strictly by Razorpay. You can permanently delete your Chitrayan account from the Account view.',
       },
     ]}
   />

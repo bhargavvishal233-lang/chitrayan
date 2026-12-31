@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { SAMUDRA_SAMPLE_PAGES, type StorySpreadPage } from '../data/samplePages';
-import { getSupabaseClient } from '../lib/supabaseClient';
+import { getFirebaseServices } from '../lib/firebaseClient';
 import { fetchPublicPreviewPages } from '../lib/backendApi';
 import { formatInrFromPaise } from '../utils/currency';
 import { useStore } from '../state/storeContext';
@@ -32,11 +32,11 @@ export const FreePreviewPage: React.FC = () => {
 
   useEffect(() => {
     if (!book || book.availability !== 'available') return;
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
+    const services = getFirebaseServices();
+    if (!services) return;
 
     let active = true;
-    fetchPublicPreviewPages(supabase, book.slug)
+    fetchPublicPreviewPages(services.db, book.slug)
       .then((pages) => {
         if (active && pages && pages.length > 0) {
           setRemotePages(pages.slice(0, book.samplePageCount || 3));

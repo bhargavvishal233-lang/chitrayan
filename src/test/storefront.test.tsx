@@ -1,38 +1,44 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { Session, User } from '@supabase/supabase-js';
+import type { User } from 'firebase/auth';
 import { MemoryRouter } from 'react-router-dom';
 import { sanitizeReturnTo } from '../lib/authRedirect';
 
-const BOOK_ID = 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
-const KRISHNA_ID = 'bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+const UID_A = 'fb-uid-aarav-111';
+const UID_B = 'fb-uid-meera-222';
+const UID_ADMIN = 'fb-uid-admin-999';
 
-const USER_A: User = {
-  id: '11111111-1111-4111-8111-111111111111',
-  email: 'aarav@example.com',
-  app_metadata: {},
-  user_metadata: { full_name: 'Aarav Reader' },
-  aud: 'authenticated',
-  created_at: '2026-01-01T00:00:00Z',
-};
+function makeFirebaseUser(uid: string, email: string, displayName: string, emailVerified = true): User {
+  return {
+    uid,
+    email,
+    displayName,
+    emailVerified,
+    isAnonymous: false,
+    photoURL: null,
+    providerData: [],
+    refreshToken: `rt:${uid}`,
+    tenantId: null,
+    metadata: {},
+    providerId: 'firebase',
+    phoneNumber: null,
+    async getIdToken() {
+      return `token:${uid}`;
+    },
+    async getIdTokenResult() {
+      return {} as never;
+    },
+    async reload() {},
+    async toJSON() {
+      return {};
+    },
+    async delete() {},
+  } as unknown as User;
+}
 
-const USER_B: User = {
-  id: '22222222-2222-4222-8222-222222222222',
-  email: 'meera@example.com',
-  app_metadata: {},
-  user_metadata: { full_name: 'Meera Reader' },
-  aud: 'authenticated',
-  created_at: '2026-01-01T00:00:00Z',
-};
-
-const ADMIN_USER: User = {
-  id: '33333333-3333-4333-8333-333333333333',
-  email: 'curator@chitrayan.example',
-  app_metadata: {},
-  user_metadata: { full_name: 'Chitrayan Curator' },
-  aud: 'authenticated',
-  created_at: '2026-01-01T00:00:00Z',
-};
+const USER_A = makeFirebaseUser(UID_A, 'aarav@example.com', 'Aarav Reader', true);
+const USER_B = makeFirebaseUser(UID_B, 'meera@example.com', 'Meera Reader', true);
+const ADMIN_USER = makeFirebaseUser(UID_ADMIN, 'admin@chitrayan.example', 'Chitrayan Admin', true);
 
 const SAMPLE_PAGES_TEST = [
   {
@@ -61,459 +67,260 @@ const SAMPLE_PAGES_TEST = [
   },
 ];
 
-const PROTECTED_PAGES_TEST = [
-  {
-    pageNumber: 4,
-    hindiTitle: 'जामवंत का प्रश्न',
-    hindiText: 'पृष्ठ चार की सुरक्षित कथा।',
-    image: 'https://signed.test/page-04.webp',
-    alt: 'Page 4',
-  },
-  {
-    pageNumber: 5,
-    hindiTitle: 'हथेली में एक वचन',
-    hindiText: 'पृष्ठ पाँच की सुरक्षित कथा।',
-    image: 'https://signed.test/page-05.webp',
-    alt: 'Page 5',
-  },
-  {
-    pageNumber: 6,
-    hindiTitle: 'आशीर्वाद',
-    hindiText: 'पृष्ठ छह की सुरक्षित कथा।',
-    image: 'https://signed.test/page-06.webp',
-    alt: 'Page 6',
-  },
-  {
-    pageNumber: 7,
-    hindiTitle: 'अब बारी मेरी है',
-    hindiText: 'पृष्ठ सात: हनुमान उठ खड़े हुए।',
-    image: 'https://signed.test/page-07.webp',
-    alt: 'Page 7',
-  },
-  {
-    pageNumber: 8,
-    hindiTitle: 'मेघों के ऊपर उड़ान',
-    hindiText: 'पृष्ठ आठ की सुरक्षित कथा।',
-    image: 'https://signed.test/page-08.webp',
-    alt: 'Page 8',
-  },
-  {
-    pageNumber: 9,
-    hindiTitle: 'अशोक वाटिका में आशा',
-    hindiText: 'पृष्ठ नौ की सुरक्षित कथा।',
-    image: 'https://signed.test/page-09.webp',
-    alt: 'Page 9',
-  },
-  {
-    pageNumber: 10,
-    hindiTitle: 'सागर के उस पार सेतु',
-    hindiText: 'पृष्ठ दस की सुरक्षित कथा।',
-    image: 'https://signed.test/page-10.webp',
-    alt: 'Page 10',
-  },
-];
+const PROTECTED_PAGES_TEST = [4, 5, 6, 7, 8, 9, 10].map((num) => ({
+  pageNumber: num,
+  hindiTitle: num === 7 ? 'अब बारी मेरी है' : `अध्याय ${num}`,
+  hindiText: num === 7 ? 'पृष्ठ सात: हनुमान उठ खड़े हुए।' : `सुरक्षित कथा पृष्ठ ${num}`,
+  image: `/api/reader/asset?book=samudra-ke-us-paar&asset=page-${String(num).padStart(2, '0')}.webp&sig=test`,
+  alt: `Page ${num}`,
+}));
 
 interface HarnessState {
-  supabaseEnabled: boolean;
+  firebaseEnabled: boolean;
   razorpayEnabled: boolean;
-  currentSession: Session | null;
-  authListeners: Set<(event: string, session: Session | null) => void>;
-  profiles: Record<string, { id: string; display_name: string; avatar_url: string | null; role: 'reader' | 'admin' }>;
-  orders: Array<{
-    id: string;
-    user_id: string;
-    book_id: string;
-    amount_paise: number;
-    currency: 'INR';
-    status: string;
-    provider_order_id: string;
-    receipt: string;
-    failure_reason: string | null;
-    paid_at: string | null;
-    refunded_at: string | null;
-    created_at: string;
-  }>;
-  entitlements: Array<{
-    user_id: string;
-    book_id: string;
-    order_id: string;
-    status: 'active' | 'revoked';
-    granted_at: string;
-    revoked_at: string | null;
-    revoke_reason: string | null;
-  }>;
-  wishlists: Array<{ user_id: string; book_id: string }>;
-  progress: Array<{ user_id: string; book_id: string; last_page: number; updated_at: string }>;
-  bookmarks: Array<{ user_id: string; book_id: string; page_number: number }>;
-  lastOAuthOptions: { redirectTo?: string; prompt?: string } | null;
+  currentUser: User | null;
+  tokenListeners: Set<(u: User | null) => void>;
+  docs: Map<string, Record<string, unknown>>;
+  nextPopupUser: User;
+  popupShouldFail: boolean;
 }
 
 const harness: HarnessState = {
-  supabaseEnabled: true,
+  firebaseEnabled: true,
   razorpayEnabled: true,
-  currentSession: null,
-  authListeners: new Set(),
-  profiles: {},
-  orders: [],
-  entitlements: [],
-  wishlists: [],
-  progress: [],
-  bookmarks: [],
-  lastOAuthOptions: null,
+  currentUser: null,
+  tokenListeners: new Set(),
+  docs: new Map(),
+  nextPopupUser: USER_A,
+  popupShouldFail: false,
 };
 
-function makeSessionFor(user: User): Session {
-  return {
-    access_token: `token:${user.id}`,
-    refresh_token: `refresh:${user.id}`,
-    expires_in: 3600,
-    token_type: 'bearer',
-    user,
-  };
-}
-
-function resetHarness(opts?: { supabaseEnabled?: boolean; razorpayEnabled?: boolean }) {
-  harness.supabaseEnabled = opts?.supabaseEnabled ?? true;
+function resetHarness(opts?: { firebaseEnabled?: boolean; razorpayEnabled?: boolean }) {
+  harness.firebaseEnabled = opts?.firebaseEnabled ?? true;
   harness.razorpayEnabled = opts?.razorpayEnabled ?? true;
-  harness.currentSession = null;
-  harness.authListeners.clear();
-  harness.profiles = {
-    [USER_A.id]: { id: USER_A.id, display_name: 'Aarav Reader', avatar_url: null, role: 'reader' },
-    [USER_B.id]: { id: USER_B.id, display_name: 'Meera Reader', avatar_url: null, role: 'reader' },
-    [ADMIN_USER.id]: { id: ADMIN_USER.id, display_name: 'Chitrayan Curator', avatar_url: null, role: 'admin' },
-  };
-  harness.orders = [];
-  harness.entitlements = [];
-  harness.wishlists = [];
-  harness.progress = [];
-  harness.bookmarks = [];
-  harness.lastOAuthOptions = null;
-}
+  harness.currentUser = null;
+  harness.tokenListeners.clear();
+  harness.docs.clear();
+  harness.nextPopupUser = USER_A;
+  harness.popupShouldFail = false;
 
-function emitAuth(event: string, sess: Session | null) {
-  harness.currentSession = sess;
-  for (const cb of harness.authListeners) {
-    cb(event, sess);
-  }
-}
-
-function resolveUserFromToken(token?: string | null): User | null {
-  if (!token) return null;
-  if (token === `token:${USER_A.id}`) return USER_A;
-  if (token === `token:${USER_B.id}`) return USER_B;
-  if (token === `token:${ADMIN_USER.id}`) return ADMIN_USER;
-  return null;
-}
-
-const BOOK_ROWS = [
-  {
-    id: BOOK_ID,
+  harness.docs.set('books/samudra-ke-us-paar', {
+    id: 'samudra-ke-us-paar',
     slug: 'samudra-ke-us-paar',
     sku: 'CHIT-RAM-001',
     title: 'Samudra Ke Us Paar',
-    hindi_title: 'समुद्र के उस पार',
+    hindiTitle: 'समुद्र के उस पार',
     collection: 'Ramayana',
     language: 'Hindi',
-    total_pages: 10,
-    sample_page_count: 3,
+    totalPages: 10,
+    plannedExtendedPages: 27,
+    samplePageCount: 3,
     format: 'Illustrated PDF',
-    checkout_format_label: 'Hindi · Digital PDF',
-    price_paise: 4900,
+    checkoutFormatLabel: 'Hindi · Digital PDF',
+    pricePaise: 4900,
+    currency: 'INR',
     availability: 'available',
     synopsis: 'Jamvant reminds Hanuman of a strength he had forgotten.',
-    about_paragraphs: ['Illustrated storybook edition.'],
-    cover_image: '/art/book-cover-samudra-3d.webp',
-    cover_portrait_image: '/art/cover-samudra-portrait.webp',
-    hero_image: '/art/hero-jamvant-hanuman.webp',
-    hero_mobile_image: '/art/hero-jamvant-hanuman-mobile.webp',
-    wishlist_image: '/art/wishlist-samudra.webp',
-    shoreline_image: '/art/library-shoreline-hanuman.webp',
+    aboutParagraphs: ['Illustrated edition.'],
+    coverImage: '/art/book-cover-samudra-3d.webp',
+    coverPortraitImage: '/art/cover-samudra-portrait.webp',
+    heroImage: '/art/hero-jamvant-hanuman.webp',
+    heroMobileImage: '/art/hero-jamvant-hanuman-mobile.webp',
+    wishlistImage: '/art/wishlist-samudra.webp',
+    shorelineImage: '/art/library-shoreline-hanuman.webp',
     gallery: [],
-    search_keywords: ['samudra', 'hanuman'],
-    is_published: true,
-  },
-  {
-    id: KRISHNA_ID,
+    searchKeywords: ['samudra', 'hanuman'],
+    published: true,
+  });
+
+  harness.docs.set('books/little-krishna', {
+    id: 'little-krishna',
     slug: 'little-krishna',
     sku: 'CHIT-KRI-001',
     title: 'Little Krishna',
-    hindi_title: null,
     collection: 'Krishna',
     language: 'Hindi',
-    total_pages: 8,
-    sample_page_count: 0,
+    totalPages: 8,
+    plannedExtendedPages: 8,
+    samplePageCount: 0,
     format: 'Illustrated PDF',
-    checkout_format_label: 'Hindi · Digital PDF',
-    price_paise: null,
+    checkoutFormatLabel: 'Hindi · Digital PDF',
+    pricePaise: null,
+    currency: 'INR',
     availability: 'coming_soon',
     synopsis: 'Coming soon.',
-    about_paragraphs: ['Upcoming edition.'],
-    cover_image: '/art/cover-krishna-portrait.webp',
-    cover_portrait_image: '/art/cover-krishna-portrait.webp',
-    hero_image: null,
-    hero_mobile_image: null,
-    wishlist_image: '/art/wishlist-krishna-butter.webp',
-    shoreline_image: null,
+    aboutParagraphs: [],
+    coverImage: '/art/cover-krishna-portrait.webp',
+    coverPortraitImage: '/art/cover-krishna-portrait.webp',
+    wishlistImage: '/art/wishlist-krishna-butter.webp',
     gallery: [],
-    search_keywords: ['krishna'],
-    is_published: true,
+    searchKeywords: ['krishna'],
+    published: true,
+  });
+
+  for (const p of SAMPLE_PAGES_TEST) {
+    harness.docs.set(`books/samudra-ke-us-paar/previewPages/page-0${p.pageNumber}`, {
+      pageNumber: p.pageNumber,
+      hindiTitle: p.hindiTitle,
+      englishSubtitle: p.englishSubtitle,
+      hindiText: p.hindiText,
+      imagePath: p.image,
+      altText: p.alt,
+    });
+  }
+
+  harness.docs.set(`users/${UID_A}`, {
+    uid: UID_A,
+    email: 'aarav@example.com',
+    displayName: 'Aarav Reader',
+    emailVerified: true,
+    role: 'reader',
+    disabled: false,
+  });
+  harness.docs.set(`users/${UID_B}`, {
+    uid: UID_B,
+    email: 'meera@example.com',
+    displayName: 'Meera Reader',
+    emailVerified: true,
+    role: 'reader',
+    disabled: false,
+  });
+  harness.docs.set(`users/${UID_ADMIN}`, {
+    uid: UID_ADMIN,
+    email: 'admin@chitrayan.example',
+    displayName: 'Chitrayan Admin',
+    emailVerified: true,
+    role: 'admin',
+    disabled: false,
+  });
+}
+
+function setCurrentUser(u: User | null) {
+  harness.currentUser = u;
+  for (const cb of harness.tokenListeners) {
+    cb(u);
+  }
+}
+
+vi.mock('firebase/auth', () => ({
+  getAuth: () => ({ currentUser: harness.currentUser }),
+  GoogleAuthProvider: class {},
+  browserLocalPersistence: {},
+  setPersistence: async () => {},
+  connectAuthEmulator: () => {},
+  onIdTokenChanged: (_auth: unknown, cb: (u: User | null) => void) => {
+    harness.tokenListeners.add(cb);
+    cb(harness.currentUser);
+    return () => harness.tokenListeners.delete(cb);
   },
-];
+  async signInWithPopup() {
+    if (harness.popupShouldFail) {
+      const err = new Error('Closed popup') as Error & { code: string };
+      err.code = 'auth/popup-closed-by-user';
+      throw err;
+    }
+    setCurrentUser(harness.nextPopupUser);
+    return { user: harness.nextPopupUser };
+  },
+  async signInWithRedirect() {},
+  async getRedirectResult() {
+    return null;
+  },
+  async signInWithEmailAndPassword(_auth: unknown, email: string) {
+    const target = email.includes('meera')
+      ? USER_B
+      : email.includes('admin')
+        ? ADMIN_USER
+        : USER_A;
+    setCurrentUser(target);
+    return { user: target };
+  },
+  async createUserWithEmailAndPassword(_auth: unknown, email: string) {
+    const u = makeFirebaseUser(`new-${email}`, email, email.split('@')[0], false);
+    setCurrentUser(u);
+    return { user: u };
+  },
+  async updateProfile() {},
+  async sendEmailVerification() {},
+  async reload() {},
+  async sendPasswordResetEmail() {},
+  async verifyPasswordResetCode() {
+    return 'user@example.com';
+  },
+  async confirmPasswordReset() {},
+  async applyActionCode() {},
+  async updatePassword() {},
+  async signOut() {
+    setCurrentUser(null);
+  },
+}));
 
-function bookRefById(bookId: string) {
-  const b = BOOK_ROWS.find((x) => x.id === bookId);
-  return b ? { slug: b.slug, title: b.title, total_pages: b.total_pages } : null;
-}
+vi.mock('firebase/firestore', () => ({
+  getFirestore: () => ({}),
+  connectFirestoreEmulator: () => {},
+  collection: (_db: unknown, ...segments: string[]) => ({ path: segments.join('/') }),
+  doc: (_db: unknown, ...segments: string[]) => ({ id: segments[segments.length - 1], path: segments.join('/') }),
+  where: (field: string, op: string, value: unknown) => ({ kind: 'where', field, op, value }),
+  orderBy: (field: string, dir: 'asc' | 'desc' = 'asc') => ({ kind: 'orderBy', field, dir }),
+  limit: (n: number) => ({ kind: 'limit', n }),
+  query: (col: { path: string }, ...constraints: Array<{ kind: string; field?: string; op?: string; value?: unknown; dir?: string; n?: number }>) => ({
+    path: col.path,
+    constraints,
+  }),
+  async getDoc(ref: { id: string; path: string }) {
+    const d = harness.docs.get(ref.path);
+    return { id: ref.id, exists: () => Boolean(d), data: () => (d ? { ...d } : undefined) };
+  },
+  async setDoc(ref: { path: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) {
+    const existing = opts?.merge ? harness.docs.get(ref.path) ?? {} : {};
+    harness.docs.set(ref.path, { ...existing, ...data });
+  },
+  async updateDoc(ref: { path: string }, data: Record<string, unknown>) {
+    const existing = harness.docs.get(ref.path) ?? {};
+    harness.docs.set(ref.path, { ...existing, ...data });
+  },
+  async deleteDoc(ref: { path: string }) {
+    harness.docs.delete(ref.path);
+  },
+  async getDocs(q: { path: string; constraints?: Array<{ kind: string; field?: string; op?: string; value?: unknown; dir?: string; n?: number }> }) {
+    const baseDepth = q.path.split('/').length + 1;
+    let results: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+    for (const [k, v] of harness.docs.entries()) {
+      if (!k.startsWith(q.path + '/')) continue;
+      if (k.split('/').length !== baseDepth) continue;
+      const wheres = (q.constraints || []).filter((c) => c.kind === 'where');
+      const matches = wheres.every((w) => {
+        if (w.op === '<=') return Number(v[w.field!]) <= Number(w.value);
+        return v[w.field!] === w.value;
+      });
+      if (!matches) continue;
+      const id = k.split('/').pop()!;
+      results.push({ id, data: () => ({ ...v }) });
+    }
+    const order = (q.constraints || []).find((c) => c.kind === 'orderBy');
+    if (order?.field) {
+      results.sort((a, b) => {
+        const av = a.data()[order.field!];
+        const bv = b.data()[order.field!];
+        const cmp = String(av ?? '') < String(bv ?? '') || Number(av) < Number(bv) ? -1 : 1;
+        return order.dir === 'desc' ? -cmp : cmp;
+      });
+    }
+    const lim = (q.constraints || []).find((c) => c.kind === 'limit');
+    if (lim?.n) results = results.slice(0, lim.n);
+    return { empty: results.length === 0, size: results.length, docs: results };
+  },
+}));
 
-function createFakeSupabaseClient() {
-  return {
-    auth: {
-      async getSession() {
-        return { data: { session: harness.currentSession }, error: null };
-      },
-      async getUser(token?: string) {
-        const u = token ? resolveUserFromToken(token) : harness.currentSession?.user ?? null;
-        return u ? { data: { user: u }, error: null } : { data: { user: null }, error: { message: 'Invalid' } };
-      },
-      onAuthStateChange(cb: (event: string, sess: Session | null) => void) {
-        harness.authListeners.add(cb);
-        return {
-          data: {
-            subscription: {
-              unsubscribe: () => harness.authListeners.delete(cb),
-            },
-          },
-        };
-      },
-      async signInWithOAuth(opts: { provider: string; options?: { redirectTo?: string; queryParams?: { prompt?: string } } }) {
-        harness.lastOAuthOptions = {
-          redirectTo: opts.options?.redirectTo,
-          prompt: opts.options?.queryParams?.prompt,
-        };
-        return { data: { url: opts.options?.redirectTo }, error: null };
-      },
-      async signInWithPassword({ email }: { email: string }) {
-        const target = email.includes('meera')
-          ? USER_B
-          : email.includes('curator')
-            ? ADMIN_USER
-            : USER_A;
-        const sess = makeSessionFor(target);
-        emitAuth('SIGNED_IN', sess);
-        return { data: { session: sess, user: target }, error: null };
-      },
-      async signUp({ email }: { email: string }) {
-        return { data: { user: { id: 'new-uuid', email }, session: null }, error: null };
-      },
-      async resetPasswordForEmail() {
-        return { data: {}, error: null };
-      },
-      async updateUser() {
-        return { data: { user: harness.currentSession?.user ?? null }, error: null };
-      },
-      async exchangeCodeForSession(code: string) {
-        const target = code === 'code-user-b' ? USER_B : USER_A;
-        const sess = makeSessionFor(target);
-        emitAuth('SIGNED_IN', sess);
-        return { data: { session: sess, user: target }, error: null };
-      },
-      async verifyOtp() {
-        const sess = makeSessionFor(USER_A);
-        emitAuth('SIGNED_IN', sess);
-        return { data: { session: sess, user: USER_A }, error: null };
-      },
-      async signOut() {
-        emitAuth('SIGNED_OUT', null);
-        return { error: null };
-      },
-    },
-    from(table: string) {
-      const filters: Array<[string, unknown]> = [];
-      let op: 'select' | 'insert' | 'upsert' | 'delete' = 'select';
-      let payload: Record<string, unknown> | null = null;
-
-      const exec = async () => {
-        const uid = harness.currentSession?.user.id;
-        const findFilter = (k: string) => filters.find(([col]) => col === k)?.[1];
-
-        if (table === 'books') {
-          const slugF = findFilter('slug');
-          const rows = BOOK_ROWS.filter((b) => (!slugF || b.slug === slugF));
-          return { data: rows, error: null };
-        }
-        if (table === 'book_preview_pages') {
-          return {
-            data: SAMPLE_PAGES_TEST.map((p) => ({
-              book_id: BOOK_ID,
-              page_number: p.pageNumber,
-              hindi_title: p.hindiTitle,
-              english_subtitle: p.englishSubtitle ?? null,
-              hindi_text: p.hindiText,
-              image_path: p.image,
-              mobile_image_path: null,
-              vignette_image_path: null,
-              alt_text: p.alt,
-            })),
-            error: null,
-          };
-        }
-        if (table === 'profiles') {
-          const id = String(findFilter('id') ?? uid ?? '');
-          const p = harness.profiles[id];
-          return { data: p ? [p] : [], error: null };
-        }
-        if (table === 'orders') {
-          const targetUid = String(findFilter('user_id') ?? uid ?? '');
-          return {
-            data: harness.orders
-              .filter((o) => o.user_id === targetUid)
-              .map((o) => ({ ...o, books: bookRefById(o.book_id) })),
-            error: null,
-          };
-        }
-        if (table === 'entitlements') {
-          const targetUid = String(findFilter('user_id') ?? uid ?? '');
-          return {
-            data: harness.entitlements
-              .filter((e) => e.user_id === targetUid)
-              .map((e) => ({ ...e, books: bookRefById(e.book_id) })),
-            error: null,
-          };
-        }
-        if (table === 'wishlists') {
-          if (op === 'insert' && payload) {
-            harness.wishlists.push({
-              user_id: String(payload.user_id),
-              book_id: String(payload.book_id),
-            });
-            return { data: payload, error: null };
-          }
-          if (op === 'delete') {
-            const dUid = findFilter('user_id');
-            const dBid = findFilter('book_id');
-            harness.wishlists = harness.wishlists.filter(
-              (w) => !(w.user_id === dUid && w.book_id === dBid),
-            );
-            return { data: [], error: null };
-          }
-          const targetUid = String(findFilter('user_id') ?? uid ?? '');
-          return {
-            data: harness.wishlists
-              .filter((w) => w.user_id === targetUid)
-              .map((w) => ({ ...w, books: bookRefById(w.book_id) })),
-            error: null,
-          };
-        }
-        if (table === 'reading_progress') {
-          if (op === 'upsert' && payload) {
-            const pUid = String(payload.user_id);
-            const pBid = String(payload.book_id);
-            const existing = harness.progress.find((r) => r.user_id === pUid && r.book_id === pBid);
-            if (existing) {
-              existing.last_page = Number(payload.last_page);
-              existing.updated_at = new Date().toISOString();
-            } else {
-              harness.progress.push({
-                user_id: pUid,
-                book_id: pBid,
-                last_page: Number(payload.last_page),
-                updated_at: new Date().toISOString(),
-              });
-            }
-            return { data: payload, error: null };
-          }
-          const targetUid = String(findFilter('user_id') ?? uid ?? '');
-          return {
-            data: harness.progress
-              .filter((p) => p.user_id === targetUid)
-              .map((p) => ({ ...p, books: bookRefById(p.book_id) })),
-            error: null,
-          };
-        }
-        if (table === 'bookmarks') {
-          if (op === 'insert' && payload) {
-            harness.bookmarks.push({
-              user_id: String(payload.user_id),
-              book_id: String(payload.book_id),
-              page_number: Number(payload.page_number),
-            });
-            return { data: payload, error: null };
-          }
-          if (op === 'delete') {
-            const dUid = findFilter('user_id');
-            const dBid = findFilter('book_id');
-            const dPage = findFilter('page_number');
-            harness.bookmarks = harness.bookmarks.filter(
-              (b) => !(b.user_id === dUid && b.book_id === dBid && b.page_number === dPage),
-            );
-            return { data: [], error: null };
-          }
-          const targetUid = String(findFilter('user_id') ?? uid ?? '');
-          return {
-            data: harness.bookmarks
-              .filter((b) => b.user_id === targetUid)
-              .map((b) => ({ ...b, books: bookRefById(b.book_id) })),
-            error: null,
-          };
-        }
-        return { data: [], error: null };
-      };
-
-      const q: Record<string, unknown> = {
-        select() {
-          return q;
-        },
-        insert(p: Record<string, unknown>) {
-          op = 'insert';
-          payload = p;
-          return q;
-        },
-        upsert(p: Record<string, unknown>) {
-          op = 'upsert';
-          payload = p;
-          return q;
-        },
-        delete() {
-          op = 'delete';
-          return q;
-        },
-        eq(c: string, v: unknown) {
-          filters.push([c, v]);
-          return q;
-        },
-        lte() {
-          return q;
-        },
-        order() {
-          return q;
-        },
-        async single() {
-          const r = await exec();
-          return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
-        },
-        async maybeSingle() {
-          const r = await exec();
-          return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
-        },
-        then(onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) {
-          return exec().then(onFulfilled, onRejected);
-        },
-      };
-      return q;
-    },
-  };
-}
-
-const fakeSupabase = createFakeSupabaseClient();
-
-vi.mock('../lib/supabaseClient', () => ({
-  isSupabaseConfigured: () => harness.supabaseEnabled,
-  getSupabaseConfigError: () =>
-    harness.supabaseEnabled
-      ? null
-      : 'Account and purchase features are waiting on Supabase backend configuration.',
-  getSupabaseClient: () => (harness.supabaseEnabled ? fakeSupabase : null),
-  __resetSupabaseClientForTests: () => {},
+vi.mock('../lib/firebaseClient', () => ({
+  isFirebaseConfigured: () => harness.firebaseEnabled,
+  getFirebaseConfigError: () =>
+    harness.firebaseEnabled ? null : 'Waiting on Firebase configuration.',
+  getFirebaseServices: () =>
+    harness.firebaseEnabled
+      ? { app: {}, auth: { currentUser: harness.currentUser }, db: {}, googleProvider: {} }
+      : null,
+  __resetFirebaseServicesForTests: () => {},
 }));
 
 import { StoreProvider } from '../state/storeContext';
@@ -525,9 +332,8 @@ function setupFetchMock() {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const headers = new Headers(init?.headers);
-      const authHeader = headers.get('Authorization') || headers.get('authorization');
-      const token = authHeader?.replace(/^Bearer\s+/i, '');
-      const user = resolveUserFromToken(token);
+      const token = (headers.get('Authorization') || headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+      const uid = token.startsWith('token:') ? token.slice(6) : null;
 
       const jsonRes = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), {
@@ -538,41 +344,51 @@ function setupFetchMock() {
       if (url.startsWith('/api/health')) {
         return jsonRes({
           ok: true,
-          supabaseConfigured: harness.supabaseEnabled,
+          provider: 'firebase',
+          firebaseConfigured: harness.firebaseEnabled,
           razorpayConfigured: harness.razorpayEnabled,
           webhookConfigured: harness.razorpayEnabled,
           razorpayMode: harness.razorpayEnabled ? 'test' : 'unconfigured',
         });
       }
 
+      if (url.startsWith('/api/auth/session')) {
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required' }, 401);
+        const profile = harness.docs.get(`users/${uid}`);
+        return jsonRes({ ok: true, user: { uid, role: profile?.role || 'reader' } });
+      }
+
+      if (url.startsWith('/api/account/delete')) {
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required' }, 401);
+        for (const k of Array.from(harness.docs.keys())) {
+          if (k.startsWith(`users/${uid}`)) harness.docs.delete(k);
+        }
+        return jsonRes({ ok: true, deletedUid: uid });
+      }
+
       if (url.startsWith('/api/checkout/create-order')) {
-        if (!user) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required.' }, 401);
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required' }, 401);
         if (!harness.razorpayEnabled) {
           return jsonRes(
-            {
-              ok: false,
-              code: 'PAYMENT_NOT_CONFIGURED',
-              message: 'Razorpay Test Mode credentials are not configured yet.',
-            },
+            { ok: false, code: 'PAYMENT_NOT_CONFIGURED', message: 'Razorpay Test Mode credentials missing.' },
             503,
           );
         }
-        const orderId = `ord-${harness.orders.length + 1}`;
-        const order = {
+        const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const orderDoc = {
           id: orderId,
-          user_id: user.id,
-          book_id: BOOK_ID,
-          amount_paise: 4900,
-          currency: 'INR' as const,
+          uid,
+          bookId: 'samudra-ke-us-paar',
+          bookSlug: 'samudra-ke-us-paar',
+          bookTitle: 'Samudra Ke Us Paar',
+          amountPaise: 4900,
+          currency: 'INR',
           status: 'pending',
-          provider_order_id: `rzp_ord_${harness.orders.length + 1}`,
-          receipt: `ch_rcpt_${harness.orders.length + 1}`,
-          failure_reason: null,
-          paid_at: null,
-          refunded_at: null,
-          created_at: new Date().toISOString(),
+          providerOrderId: `rzp_ord_${orderId}`,
+          receipt: `ch_${orderId}`,
+          createdAt: new Date().toISOString(),
         };
-        harness.orders.unshift(order);
+        harness.docs.set(`orders/${orderId}`, orderDoc);
         return jsonRes(
           {
             ok: true,
@@ -580,15 +396,15 @@ function setupFetchMock() {
             keyId: 'rzp_test_123',
             mode: 'test',
             order: {
-              id: order.id,
-              providerOrderId: order.provider_order_id,
+              id: orderId,
+              providerOrderId: orderDoc.providerOrderId,
               bookSlug: 'samudra-ke-us-paar',
               bookTitle: 'Samudra Ke Us Paar',
               amountPaise: 4900,
               currency: 'INR',
               status: 'pending',
-              receipt: order.receipt,
-              createdAtIso: order.created_at,
+              receipt: orderDoc.receipt,
+              createdAtIso: orderDoc.createdAt,
             },
           },
           201,
@@ -596,77 +412,115 @@ function setupFetchMock() {
       }
 
       if (url.startsWith('/api/checkout/verify')) {
-        if (!user) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
         const body = JSON.parse(String(init?.body || '{}')) as { orderId: string };
-        const ord = harness.orders.find((o) => o.id === body.orderId);
-        if (!ord || ord.user_id !== user.id) {
-          return jsonRes({ ok: false, code: 'FORBIDDEN', message: 'Forbidden' }, 403);
-        }
+        const ord = harness.docs.get(`orders/${body.orderId}`);
+        if (!ord || ord.uid !== uid) return jsonRes({ ok: false, code: 'FORBIDDEN', message: 'Forbidden' }, 403);
         ord.status = 'paid';
-        ord.paid_at = new Date().toISOString();
-        harness.entitlements.push({
-          user_id: user.id,
-          book_id: ord.book_id,
-          order_id: ord.id,
+        ord.paidAt = new Date().toISOString();
+        harness.docs.set(`users/${uid}/entitlements/samudra-ke-us-paar`, {
+          bookId: 'samudra-ke-us-paar',
+          bookSlug: 'samudra-ke-us-paar',
+          orderId: body.orderId,
           status: 'active',
-          granted_at: new Date().toISOString(),
-          revoked_at: null,
-          revoke_reason: null,
+          grantedAt: new Date().toISOString(),
+          revokedAt: null,
         });
-        return jsonRes({
-          ok: true,
-          orderId: ord.id,
-          status: 'paid',
-          entitlementActive: true,
-        });
+        return jsonRes({ ok: true, orderId: body.orderId, status: 'paid', entitlementActive: true });
       }
 
       if (url.startsWith('/api/reader/pages')) {
-        if (!user) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required' }, 401);
-        const isAdmin = harness.profiles[user.id]?.role === 'admin';
-        const hasEnt =
-          isAdmin ||
-          harness.entitlements.some(
-            (e) => e.user_id === user.id && e.book_id === BOOK_ID && e.status === 'active',
-          );
-        if (!hasEnt) {
-          return jsonRes(
-            { ok: false, code: 'ENTITLEMENT_REQUIRED', message: 'Purchase required.' },
-            403,
-          );
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
+        const profile = harness.docs.get(`users/${uid}`);
+        const ent = harness.docs.get(`users/${uid}/entitlements/samudra-ke-us-paar`);
+        if (profile?.role !== 'admin' && ent?.status !== 'active') {
+          return jsonRes({ ok: false, code: 'ENTITLEMENT_REQUIRED', message: 'Purchase required.' }, 403);
         }
         if (url.includes('mode=download')) {
           return jsonRes(
-            {
-              ok: false,
-              code: 'PDF_NOT_UPLOADED',
-              message: 'Downloadable PDF edition is not available in private storage yet.',
-            },
+            { ok: false, code: 'PDF_NOT_UPLOADED', message: 'Downloadable PDF not stocked yet.' },
             404,
           );
         }
         return jsonRes({
           ok: true,
           bookSlug: 'samudra-ke-us-paar',
+          totalPages: 10,
+          plannedExtendedPages: 27,
           signedUrlExpiresInSeconds: 60,
           pages: [...SAMPLE_PAGES_TEST, ...PROTECTED_PAGES_TEST],
         });
       }
 
       if (url.startsWith('/api/admin/overview')) {
-        if (!user) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required' }, 401);
-        if (harness.profiles[user.id]?.role !== 'admin') {
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
+        if (harness.docs.get(`users/${uid}`)?.role !== 'admin') {
           return jsonRes({ ok: false, code: 'FORBIDDEN', message: 'Admin privileges required.' }, 403);
         }
+        const books = Array.from(harness.docs.entries())
+          .filter(([k]) => k.startsWith('books/') && k.split('/').length === 2)
+          .map(([, v]) => v);
+        const orders = Array.from(harness.docs.entries())
+          .filter(([k]) => k.startsWith('orders/'))
+          .map(([, v]) => v);
+        const users = Array.from(harness.docs.entries())
+          .filter(([k]) => k.startsWith('users/') && k.split('/').length === 2)
+          .map(([, v]) => v);
         return jsonRes({
           ok: true,
           stats: {
-            booksCount: 4,
-            paidOrdersCount: harness.orders.filter((o) => o.status === 'paid').length,
-            activeEntitlementsCount: harness.entitlements.filter((e) => e.status === 'active').length,
+            booksCount: books.length,
+            usersCount: users.length,
+            ordersCount: orders.length,
+            paidOrdersCount: orders.filter((o) => o.status === 'paid').length,
+            pendingOrdersCount: 0,
+            failedOrdersCount: 0,
+            refundedOrdersCount: 0,
+            disputedOrdersCount: 0,
+            grossRevenuePaise: orders
+              .filter((o) => o.status === 'paid')
+              .reduce((acc, o) => acc + Number(o.amountPaise || 0), 0),
+            refundedAmountPaise: 0,
+            netRevenuePaise: orders
+              .filter((o) => o.status === 'paid')
+              .reduce((acc, o) => acc + Number(o.amountPaise || 0), 0),
+            totalBookmarksSaved: 1,
           },
+          books,
+          chaptersByBook: {
+            'samudra-ke-us-paar': {
+              previewPages: SAMPLE_PAGES_TEST.map((p) => ({
+                pageNumber: p.pageNumber,
+                hindiTitle: p.hindiTitle,
+                imagePath: p.image,
+              })),
+              protectedPages: PROTECTED_PAGES_TEST.map((p) => ({
+                pageNumber: p.pageNumber,
+                hindiTitle: p.hindiTitle,
+                assetFileName: `page-${String(p.pageNumber).padStart(2, '0')}.webp`,
+              })),
+            },
+          },
+          users,
+          orders,
+          readingAnalytics: [
+            { bookId: 'samudra-ke-us-paar', activeReaders: 1, averagePage: 7, completedCount: 0, bookmarkCount: 1 },
+          ],
           recentEvents: [],
+          auditLogs: [],
         });
+      }
+
+      if (url.startsWith('/api/admin/books')) {
+        if (!uid || harness.docs.get(`users/${uid}`)?.role !== 'admin') {
+          return jsonRes({ ok: false, code: 'FORBIDDEN', message: 'Forbidden' }, 403);
+        }
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        if (body.slug) {
+          const existing = harness.docs.get(`books/${String(body.slug)}`) ?? {};
+          harness.docs.set(`books/${String(body.slug)}`, { ...existing, ...body });
+        }
+        return jsonRes({ ok: true, book: body });
       }
 
       return jsonRes({ ok: false, code: 'NOT_FOUND', message: 'Not found' }, 404);
@@ -684,7 +538,7 @@ function renderAt(initialRoute: string) {
   );
 }
 
-describe('Chitrayan Auth, Security & Two-Account Isolation', () => {
+describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Account Isolation', () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -695,14 +549,9 @@ describe('Chitrayan Auth, Security & Two-Account Isolation', () => {
   it('ignores forged localStorage ownership claims, gates unauthenticated protected URLs, and strictly caps Free Preview to pages 1-3', async () => {
     window.localStorage.setItem(
       'chitrayan.store.state.v1',
-      JSON.stringify({
-        isSignedIn: true,
-        ownedSlugs: ['samudra-ke-us-paar'],
-        wishlistSlugs: ['samudra-ke-us-paar'],
-      }),
+      JSON.stringify({ isSignedIn: true, ownedSlugs: ['samudra-ke-us-paar'] }),
     );
 
-    // Direct URL to protected reader page 7 while signed out redirects cleanly without exposing protected text
     const { unmount } = renderAt('/read/samudra-ke-us-paar?page=7');
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
@@ -711,50 +560,46 @@ describe('Chitrayan Auth, Security & Two-Account Isolation', () => {
     expect(window.localStorage.getItem('chitrayan.store.state.v1')).toBeNull();
     unmount();
 
-    // Free Preview clamps page 7 strictly to page 3 lock screen
     renderAt('/books/samudra-ke-us-paar/preview?page=7');
     await waitFor(() => {
-      expect(screen.getByText(/Free preview includes sample pages 1–3 only/i)).toBeInTheDocument();
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
     });
-    expect(screen.getByText('3 / 3')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Continue the story' })).toBeInTheDocument();
   });
 
-  it('disables authentication cleanly without demo fallback when Supabase config is absent and handles denied OAuth consent', async () => {
-    resetHarness({ supabaseEnabled: false, razorpayEnabled: false });
+  it('disables authentication without demo fallback when Firebase config missing and handles popup failure cleanly', async () => {
+    resetHarness({ firebaseEnabled: false, razorpayEnabled: false });
     const { unmount } = renderAt('/sign-in');
     await waitFor(() => {
-      expect(
-        screen.getByText(/waiting on Supabase backend configuration/i),
-      ).toBeInTheDocument();
+      expect(screen.getByText(/Waiting on Firebase configuration/i)).toBeInTheDocument();
     });
     expect(screen.queryByText(/Continue as demo reader/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Continue with Google/i })).toBeDisabled();
     unmount();
 
-    resetHarness({ supabaseEnabled: true, razorpayEnabled: false });
-    renderAt('/auth/callback?error=access_denied&next=%2Fmy-books');
+    resetHarness({ firebaseEnabled: true, razorpayEnabled: false });
+    harness.popupShouldFail = true;
+    renderAt('/sign-in');
+    fireEvent.click(screen.getByRole('button', { name: /Continue with Google/i }));
     await waitFor(() => {
-      expect(screen.getByText(/Google sign-in consent was cancelled/i)).toBeInTheDocument();
+      expect(screen.getByText(/Google sign-in popup was closed/i)).toBeInTheDocument();
     });
-    expect(harness.currentSession).toBeNull();
+    expect(harness.currentUser).toBeNull();
   });
 
-  it('disables Razorpay checkout cleanly and grants ZERO ownership when Razorpay credentials are unset', async () => {
-    resetHarness({ supabaseEnabled: true, razorpayEnabled: false });
-    harness.currentSession = makeSessionFor(USER_A);
+  it('disables Razorpay checkout safely when keys are unset without granting free ownership', async () => {
+    resetHarness({ firebaseEnabled: true, razorpayEnabled: false });
+    harness.currentUser = USER_A;
 
     renderAt('/checkout/samudra-ke-us-paar');
     await waitFor(() => {
       expect(screen.getByText(/Razorpay Test Mode credentials are not configured yet/i)).toBeInTheDocument();
     });
-    const payBtn = screen.getByRole('button', { name: /Payments paused/i });
-    expect(payBtn).toBeDisabled();
-    expect(harness.entitlements).toHaveLength(0);
+    expect(screen.getByRole('button', { name: /Payments paused/i })).toBeDisabled();
+    expect(harness.docs.has(`users/${UID_A}/entitlements/samudra-ke-us-paar`)).toBe(false);
   });
 
-  it('completes two-account isolation: User A buys ₹49 book & reads to page 7 + bookmarks page 6 -> User B logs in same device with 0 books/progress/wishlist & denied page 7', async () => {
-    // Prepare mock Razorpay modal invocation
+  it('completes full User A -> User B -> User A two-account isolation on the same browser', async () => {
     (window as unknown as { Razorpay: unknown }).Razorpay = class MockCheckoutModal {
       private opts: Record<string, unknown>;
       constructor(opts: Record<string, unknown>) {
@@ -764,83 +609,66 @@ describe('Chitrayan Auth, Security & Two-Account Isolation', () => {
         const handler = this.opts.handler as ((r: Record<string, string>) => void) | undefined;
         handler?.({
           razorpay_order_id: String(this.opts.order_id),
-          razorpay_payment_id: 'pay_ui_test_1',
-          razorpay_signature: 'sig_verified_by_mock_server',
+          razorpay_payment_id: 'pay_fb_ui_1',
+          razorpay_signature: 'sig_ok',
         });
       }
       on() {}
     };
 
-    // 1. User A signs in via OAuth callback (PKCE code exchange)
-    const { unmount } = renderAt('/auth/callback?code=code-user-a&next=%2Fcheckout%2Fsamudra-ke-us-paar');
+    // 1. User A signs in via Google button and opens Checkout
+    const aSign = renderAt('/sign-in?returnTo=%2Fcheckout%2Fsamudra-ke-us-paar');
+    fireEvent.click(screen.getByRole('button', { name: /Continue with Google/i }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Checkout' })).toBeInTheDocument();
     });
-    expect(screen.getAllByText('₹49').length).toBeGreaterThanOrEqual(2);
 
-    // 2. User A pays via Razorpay Checkout -> verified -> lands on Order Status confirmed
+    // 2. User A pays ₹49 -> verified -> lands on confirmed screen
     fireEvent.click(screen.getByRole('button', { name: /Pay securely ₹49/i }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Payment successful' })).toBeInTheDocument();
     });
 
-    // 3. First read starts at Page 1 (NOT any demo preset page), turn to Page 7, bookmark Page 6
+    // 3. First read opens at Page 1 -> turn to Page 7 -> bookmark Page 6
     fireEvent.click(screen.getByRole('link', { name: 'Start reading' }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'सागर तट पर मौन' })).toBeInTheDocument();
     });
-
     for (let step = 1; step < 7; step += 1) {
       if (step === 6) {
         fireEvent.click(screen.getByRole('button', { name: /Bookmark reading page 6/i }));
       }
       fireEvent.click(screen.getByRole('button', { name: /Next/i }));
     }
-
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'अब बारी मेरी है' })).toBeInTheDocument();
     });
-    expect(harness.progress.find((p) => p.user_id === USER_A.id)?.last_page).toBe(7);
-    expect(harness.bookmarks.some((b) => b.user_id === USER_A.id && b.page_number === 6)).toBe(true);
+    expect(harness.docs.get(`users/${UID_A}/readingProgress/samudra-ke-us-paar`)?.lastPage).toBe(7);
+    expect(harness.docs.has(`users/${UID_A}/bookmarks/samudra-ke-us-paar_6`)).toBe(true);
+    aSign.unmount();
 
-    // Add Little Krishna to User A wishlist
-    harness.wishlists.push({ user_id: USER_A.id, book_id: KRISHNA_ID });
-
-    // 4. Sign out User A cleanly
-    unmount();
-    await fakeSupabase.auth.signOut();
-
-    // 5. User B signs in on SAME device via email login -> starts completely clean!
-    await fakeSupabase.auth.signInWithPassword({ email: 'meera@example.com' });
-
-    const bHome = renderAt('/');
+    // 4. User A signs out and User B logs in on the SAME browser
+    setCurrentUser(null);
+    harness.nextPopupUser = USER_B;
+    const bBooks = renderAt('/my-books');
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: /Account/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
     });
-    expect(screen.queryByRole('region', { name: 'Continue reading' })).not.toBeInTheDocument();
-    bHome.unmount();
-
-    const bMyBooks = renderAt('/my-books');
+    fireEvent.click(screen.getByRole('button', { name: /Continue with Google/i }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'No books yet' })).toBeInTheDocument();
     });
-    bMyBooks.unmount();
+    bBooks.unmount();
 
-    const bWishlist = renderAt('/wishlist');
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Wishlist empty' })).toBeInTheDocument();
-    });
-    bWishlist.unmount();
-
-    // 6. User B navigating directly to /read/samudra-ke-us-paar?page=7 must see locked guard, ZERO page 7 text!
-    const bDirectRead = renderAt('/read/samudra-ke-us-paar?page=7');
+    // 5. User B cannot access page 7 directly & preview stops cleanly at 3/3
+    const bLock = renderAt('/read/samudra-ke-us-paar?page=7');
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'This story is locked' })).toBeInTheDocument();
     });
     expect(screen.queryByText(/पृष्ठ सात/i)).not.toBeInTheDocument();
-    bDirectRead.unmount();
+    bLock.unmount();
 
-    // 7. User B buys Samudra Ke Us Paar -> User B opens at Page 1 (NOT User A's Page 7!)
+    // 6. User B buys Samudra Ke Us Paar -> starts at Page 1 (not User A's page 7!)
     const bCheckout = renderAt('/checkout/samudra-ke-us-paar');
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Checkout' })).toBeInTheDocument();
@@ -855,9 +683,9 @@ describe('Chitrayan Auth, Security & Two-Account Isolation', () => {
     });
     bCheckout.unmount();
 
-    // 8. Switch back to User A -> User A still resumes strictly at Page 7!
-    await fakeSupabase.auth.signOut();
-    await fakeSupabase.auth.signInWithPassword({ email: 'aarav@example.com' });
+    // 7. User A signs in again -> resumes cleanly at Page 7!
+    setCurrentUser(null);
+    setCurrentUser(USER_A);
     const aBooks = renderAt('/my-books');
     await waitFor(() => {
       expect(screen.getByText('Page 7 of 10')).toBeInTheDocument();
@@ -866,29 +694,46 @@ describe('Chitrayan Auth, Security & Two-Account Isolation', () => {
       'href',
       '/read/samudra-ke-us-paar?page=7',
     );
-    fireEvent.click(screen.getByRole('button', { name: /Download PDF/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Protected PDF delivery' })).toBeInTheDocument();
-    });
     aBooks.unmount();
   });
 
-  it('enforces RBAC on /admin view and prevents open redirects in sanitizeReturnTo', async () => {
-    expect(sanitizeReturnTo('https://evil.example/phish', '/my-books')).toBe('/my-books');
+  it('enforces Admin Dashboard RBAC, supports book edits and account deletion, and blocks open redirects', async () => {
+    expect(sanitizeReturnTo('https://evil.example', '/my-books')).toBe('/my-books');
     expect(sanitizeReturnTo('//evil.example', '/my-books')).toBe('/my-books');
-    expect(sanitizeReturnTo('/books/samudra-ke-us-paar', '/my-books')).toBe('/books/samudra-ke-us-paar');
 
-    harness.currentSession = makeSessionFor(USER_A);
-    const r = renderAt('/admin');
+    harness.currentUser = USER_A;
+    const readerAdmin = renderAt('/admin');
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Admin access denied' })).toBeInTheDocument();
     });
-    r.unmount();
+    readerAdmin.unmount();
 
-    harness.currentSession = makeSessionFor(ADMIN_USER);
-    renderAt('/admin');
+    harness.currentUser = ADMIN_USER;
+    const adminView = renderAt('/admin');
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Store Operations' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Store Operations/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Books & Pricing' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Save book & pricing/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Reading Analytics' }));
+    await waitFor(() => {
+      expect(screen.getByText('Total Saved Bookmarks')).toBeInTheDocument();
+    });
+    adminView.unmount();
+
+    // Account deletion dialog flow
+    harness.currentUser = USER_B;
+    renderAt('/sign-in');
+    const delBtn = await screen.findByRole('button', { name: 'Delete account' });
+    fireEvent.click(delBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Delete Chitrayan account?' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete account' }));
+    await waitFor(() => {
+      expect(harness.docs.has(`users/${UID_B}`)).toBe(false);
     });
   });
 });

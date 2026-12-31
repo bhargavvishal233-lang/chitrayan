@@ -1,37 +1,37 @@
 import {
   enforceRateLimit,
-  getSupabaseAdmin,
-  hasSupabaseServerConfig,
+  getFirebaseAdmin,
+  hasFirebaseServerConfig,
+  ID_PATTERN,
   jsonNoStore,
   readJsonBody,
   requireAuthUser,
-  UUID_PATTERN,
-} from '../_lib/supabaseAdmin.js';
+} from '../_lib/firebaseAdmin.js';
 
 export async function POST(request: Request): Promise<Response> {
-  if (!hasSupabaseServerConfig()) {
+  if (!hasFirebaseServerConfig()) {
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured.' },
       503,
     );
   }
 
   let admin;
   try {
-    admin = getSupabaseAdmin();
+    admin = getFirebaseAdmin();
   } catch (err) {
-    console.error('[api/checkout/cancel] supabase init error', err);
+    console.error('[api/checkout/cancel] firebase init error', err);
     return jsonNoStore(
-      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend is not configured yet.' },
+      { ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Firebase backend is not configured.' },
       503,
     );
   }
 
-  const auth = await requireAuthUser(request, admin);
-  if ('response' in auth) return auth.response;
-  const { user } = auth.ctx;
+  const authRes = await requireAuthUser(request, admin);
+  if ('response' in authRes) return authRes.response;
+  const { uid } = authRes.ctx;
 
-  const limited = await enforceRateLimit(admin, `cancel:u:${user.id}`, 20, 60);
+  const limited = await enforceRateLimit(admin.db, `cancel:u:${uid}`, 20, 60);
   if (limited) return limited;
 
   const bodyRes = await readJsonBody(request, 4096);
@@ -42,73 +42,47 @@ export async function POST(request: Request): Promise<Response> {
   const rawReason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 140) : '';
   const reason = rawReason || 'Checkout dismissed by reader';
 
-  if (!UUID_PATTERN.test(orderId)) {
+  if (!ID_PATTERN.test(orderId)) {
     return jsonNoStore(
       { ok: false, code: 'INVALID_ORDER_ID', message: 'Invalid order reference.' },
       400,
     );
   }
 
-  const { data: order, error: orderErr } = await admin
-    .from('orders')
-    .select('id, user_id, status')
-    .eq('id', orderId)
-    .maybeSingle();
-
-  if (orderErr) {
-    console.error('[api/checkout/cancel] order lookup error', { orderId, message: orderErr.message });
-    return jsonNoStore(
-      { ok: false, code: 'ORDER_LOOKUP_FAILED', message: 'Unable to load order.' },
-      500,
-    );
-  }
-
-  if (!order) {
-    return jsonNoStore(
-      { ok: false, code: 'ORDER_NOT_FOUND', message: 'Order reference not found.' },
-      404,
-    );
-  }
-
-  if (order.user_id !== user.id) {
-    return jsonNoStore(
-      { ok: false, code: 'FORBIDDEN', message: 'This order does not belong to your account.' },
-      403,
-    );
-  }
-
-  if (order.status !== 'pending') {
-    return jsonNoStore(
-      {
-        ok: order.status === 'cancelled',
-        orderId: order.id,
-        status: order.status,
-        message: 'Only pending orders can be cancelled.',
-      },
-      order.status === 'cancelled' ? 200 : 409,
-    );
-  }
-
-  const { error: updErr } = await admin
-    .from('orders')
-    .update({ status: 'cancelled', failure_reason: reason })
-    .eq('id', order.id)
-    .eq('status', 'pending');
-
-  if (updErr) {
-    console.error('[api/checkout/cancel] update failed', { orderId, message: updErr.message });
-    return jsonNoStore(
-      { ok: false, code: 'CANCEL_FAILED', message: 'Unable to cancel order.' },
-      500,
-    );
-  }
-
-  return jsonNoStore(
-    {
-      ok: true,
-      orderId: order.id,
+  const orderRef = admin.db.collection('orders').doc(orderId);
+  const result = await admin.db.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) {
+      return { statusCode: 404, payload: { ok: false, code: 'ORDER_NOT_FOUND', message: 'Order not found.' } };
+    }
+    const order = snap.data()!;
+    if (order.uid !== uid) {
+      return {
+        statusCode: 403,
+        payload: { ok: false, code: 'FORBIDDEN', message: 'Order does not belong to your account.' },
+      };
+    }
+    if (order.status !== 'pending') {
+      return {
+        statusCode: order.status === 'cancelled' ? 200 : 409,
+        payload: {
+          ok: order.status === 'cancelled',
+          orderId,
+          status: String(order.status),
+          message: 'Only pending orders can be cancelled.',
+        },
+      };
+    }
+    tx.update(orderRef, {
       status: 'cancelled',
-    },
-    200,
-  );
+      failureReason: reason,
+      updatedAt: new Date().toISOString(),
+    });
+    return {
+      statusCode: 200,
+      payload: { ok: true, orderId, status: 'cancelled' },
+    };
+  });
+
+  return jsonNoStore(result.payload, result.statusCode);
 }
