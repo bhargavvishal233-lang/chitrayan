@@ -23,6 +23,7 @@ describe('Chitrayan storefront rules & journeys', () => {
     window.sessionStorage.clear();
     window.scrollTo = () => {};
     vi.unstubAllEnvs();
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '');
     vi.restoreAllMocks();
     delete window.google;
   });
