@@ -10,6 +10,14 @@
   },
   "rewrites": [
     {
+      "source": "/api/admin/:resource",
+      "destination": "/api/admin?resource=:resource"
+    },
+    {
+      "source": "/api/checkout/:action",
+      "destination": "/api/checkout?action=:action"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

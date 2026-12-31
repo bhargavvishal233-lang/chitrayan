@@ -7,7 +7,7 @@ import {
   readJsonBody,
   requireAdminUser,
   writeAuditLog,
-} from '../_lib/firebaseAdmin.js';
+} from '../firebaseAdmin.js';
 
 export async function PATCH(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {

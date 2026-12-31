@@ -6,13 +6,13 @@ import {
   jsonNoStore,
   readJsonBody,
   requireAuthUser,
-} from '../_lib/firebaseAdmin.js';
+} from '../firebaseAdmin.js';
 import {
   getRazorpayClient,
   isRazorpayConfigured,
   verifyCheckoutPaymentSignature,
-} from '../_lib/razorpayClient.js';
-import { recordVerifiedPaymentTransaction } from '../_lib/paymentTransactions.js';
+} from '../razorpayClient.js';
+import { recordVerifiedPaymentTransaction } from '../paymentTransactions.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {

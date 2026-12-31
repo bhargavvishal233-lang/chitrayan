@@ -2,7 +2,7 @@ import {
   BOOKS_SEED,
   SAMUDRA_PREVIEW_PAGES_SEED,
   SAMUDRA_PROTECTED_PAGES_SEED,
-} from '../_lib/catalogueSeed.js';
+} from '../catalogueSeed.js';
 import {
   enforceRateLimit,
   getFirebaseAdmin,
@@ -12,7 +12,7 @@ import {
   requireAdminUser,
   SLUG_PATTERN,
   writeAuditLog,
-} from '../_lib/firebaseAdmin.js';
+} from '../firebaseAdmin.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {

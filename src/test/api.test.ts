@@ -330,17 +330,24 @@ vi.mock('razorpay', () => ({
 import { GET as healthGet } from '../../api/health.js';
 import { POST as sessionPost } from '../../api/auth/session.js';
 import { POST as deleteAccountPost } from '../../api/account/delete.js';
-import { POST as createOrderPost } from '../../api/checkout/create-order.js';
-import { POST as verifyPost } from '../../api/checkout/verify.js';
-import { POST as cancelPost } from '../../api/checkout/cancel.js';
-import { POST as reconcilePost } from '../../api/checkout/reconcile.js';
+import { POST as checkoutDispatchPost } from '../../api/checkout.js';
 import { POST as webhookPost } from '../../api/webhooks/razorpay.js';
 import { GET as readerPagesGet } from '../../api/reader/pages.js';
 import { GET as readerAssetGet } from '../../api/reader/asset.js';
-import { GET as adminOverviewGet } from '../../api/admin/overview.js';
-import { POST as adminBooksPost } from '../../api/admin/books.js';
-import { POST as adminChaptersPost } from '../../api/admin/chapters.js';
-import { PATCH as adminUsersPatch } from '../../api/admin/users.js';
+import {
+  GET as adminDispatchGet,
+  PATCH as adminDispatchPatch,
+  POST as adminDispatchPost,
+} from '../../api/admin.js';
+
+const createOrderPost = checkoutDispatchPost;
+const verifyPost = checkoutDispatchPost;
+const cancelPost = checkoutDispatchPost;
+const reconcilePost = checkoutDispatchPost;
+const adminOverviewGet = adminDispatchGet;
+const adminBooksPost = adminDispatchPost;
+const adminChaptersPost = adminDispatchPost;
+const adminUsersPatch = adminDispatchPatch;
 
 function setTestEnv() {
   process.env.FIREBASE_PROJECT_ID = 'chitrayan-test';

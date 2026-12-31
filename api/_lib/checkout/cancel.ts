@@ -6,7 +6,7 @@ import {
   jsonNoStore,
   readJsonBody,
   requireAuthUser,
-} from '../_lib/firebaseAdmin.js';
+} from '../firebaseAdmin.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {

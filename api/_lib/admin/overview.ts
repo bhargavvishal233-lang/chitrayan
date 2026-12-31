@@ -4,7 +4,7 @@ import {
   hasFirebaseServerConfig,
   jsonNoStore,
   requireAdminUser,
-} from '../_lib/firebaseAdmin.js';
+} from '../firebaseAdmin.js';
 
 export async function GET(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {

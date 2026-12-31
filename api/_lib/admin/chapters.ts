@@ -7,7 +7,7 @@ import {
   requireAdminUser,
   SLUG_PATTERN,
   writeAuditLog,
-} from '../_lib/firebaseAdmin.js';
+} from '../firebaseAdmin.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {
