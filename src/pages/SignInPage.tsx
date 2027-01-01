@@ -516,9 +516,11 @@ export const SignInPage: React.FC = () => {
             title="Signed in"
             description={`Welcome back, ${readerName}. Your purchases, wishlist, bookmarks, and reading progress stay isolated to your Firebase UID.`}
             metaNote={
-              accountRole === 'admin'
-                ? 'Authenticated session · Administrator role verified'
-                : 'Authenticated session · Isolated per user UID'
+              accountRole === 'owner'
+                ? 'Authenticated session · Store Owner role verified'
+                : isStaff
+                  ? 'Authenticated session · Administrator role verified'
+                  : 'Authenticated session · Isolated per user UID'
             }
             extraContent={
               <div className="oauth-signin-stack">

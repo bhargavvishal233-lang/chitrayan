@@ -496,11 +496,28 @@ export async function adminGetAuditLogs(idToken: string, q = '') {
 
 // Public / customer storefront helpers
 export async function fetchStoreSiteContent(): Promise<SiteContentData> {
-  const res = await fetchJsonSafe<{ ok: true; content: SiteContentData }>('/api/store/site-content', {
+  const res = await fetchJsonSafe<{ ok: true; content: Partial<SiteContentData> }>('/api/store/site-content', {
     method: 'GET',
     headers: { Accept: 'application/json' },
   });
-  return res.ok ? res.content : DEFAULT_STOREFRONT_CONTENT;
+  if (!res.ok || !res.content) return DEFAULT_STOREFRONT_CONTENT;
+  return {
+    ...DEFAULT_STOREFRONT_CONTENT,
+    ...res.content,
+    recommendedBookSlugs: Array.isArray(res.content.recommendedBookSlugs)
+      ? res.content.recommendedBookSlugs
+      : DEFAULT_STOREFRONT_CONTENT.recommendedBookSlugs,
+    collections: Array.isArray(res.content.collections)
+      ? res.content.collections
+      : DEFAULT_STOREFRONT_CONTENT.collections,
+    faqs: Array.isArray(res.content.faqs)
+      ? res.content.faqs
+      : DEFAULT_STOREFRONT_CONTENT.faqs,
+    socialLinks: {
+      ...DEFAULT_STOREFRONT_CONTENT.socialLinks,
+      ...(res.content.socialLinks || {}),
+    },
+  };
 }
 
 export async function fetchBookReviews(bookSlug: string) {

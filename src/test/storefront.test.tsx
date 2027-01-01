@@ -772,9 +772,22 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     aBooks.unmount();
   });
 
-  it('enforces Admin Dashboard RBAC, supports book edits and account deletion, and blocks open redirects', async () => {
+  it('enforces Admin Dashboard RBAC, profile dropdown visibility, supports book edits and account deletion, and blocks open redirects', async () => {
     expect(sanitizeReturnTo('https://evil.example', '/my-books')).toBe('/my-books');
     expect(sanitizeReturnTo('//evil.example', '/my-books')).toBe('/my-books');
+
+    // Ordinary reader does NOT see Admin Dashboard in profile dropdown and is denied /admin
+    harness.currentUser = USER_A;
+    const readerHome = renderAt('/');
+    const [readerProfileTrigger] = await screen.findAllByRole('button', {
+      name: 'Open profile menu',
+    });
+    fireEvent.click(readerProfileTrigger);
+    await waitFor(() => {
+      expect(screen.getByRole('menu', { name: 'Account profile dropdown' })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: 'Admin Dashboard' })).not.toBeInTheDocument();
+    readerHome.unmount();
 
     harness.currentUser = USER_A;
     const readerAdmin = renderAt('/admin');
@@ -783,8 +796,15 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     });
     readerAdmin.unmount();
 
+    // Authorized Admin sees Admin Dashboard button in profile dropdown and navigates cleanly to /admin
     harness.currentUser = ADMIN_USER;
-    const adminView = renderAt('/admin');
+    const adminHome = renderAt('/');
+    const [adminProfileTrigger] = await screen.findAllByRole('button', {
+      name: 'Open profile menu',
+    });
+    fireEvent.click(adminProfileTrigger);
+    const adminDashBtn = await screen.findByRole('button', { name: 'Admin Dashboard' });
+    fireEvent.click(adminDashBtn);
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /Store Operations Overview/i })).toBeInTheDocument();
     });
@@ -798,7 +818,7 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     await waitFor(() => {
       expect(screen.getByText(/Conversion Funnel/i)).toBeInTheDocument();
     });
-    adminView.unmount();
+    adminHome.unmount();
 
     // Content Editor restricted from Customers & Roles route
     harness.currentUser = EDITOR_USER;

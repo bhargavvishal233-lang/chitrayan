@@ -210,7 +210,9 @@ export const HomePage: React.FC = () => {
 
           <div className="home-collections__grid">
             {COLLECTIONS.map((col) => {
-              const cmsCol = siteContent.collections.find((c) => c.id === col.id);
+              const cmsCol = Array.isArray(siteContent.collections)
+                ? siteContent.collections.find((c) => c.id === col.id)
+                : undefined;
               return (
                 <CollectionTile
                   key={col.id}
