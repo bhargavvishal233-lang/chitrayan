@@ -18,7 +18,7 @@
       "destination": "/api/checkout?action=:action"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|src/|node_modules/|@|__vite|assets/|images/|.*\\..*).*)",
       "destination": "/index.html"
     }
   ],
