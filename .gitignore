@@ -11,3 +11,7 @@ scratch
 artifacts
 reference/
 Chitrayan-Open/
+*-debug.log*
+*firebase-adminsdk*.json
+*service-account*.json
+*.pem

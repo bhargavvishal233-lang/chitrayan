@@ -10,18 +10,26 @@ export interface GalleryItem {
 }
 
 export interface BookItem {
+  id?: string;
   slug: string;
   sku: string;
   title: string;
   hindiTitle?: string;
+  series?: string;
+  editionLabel?: string;
+  part?: number;
+  edition?: string;
   collection: CollectionId;
   language: 'Hindi';
   totalPages: number;
   samplePageCount: number;
+  chaptersCount?: number;
   format: 'Illustrated PDF';
   checkoutFormatLabel: string;
   pricePaise: number | null;
   availability: BookAvailability;
+  hindiDescription?: string;
+  credit?: string;
   synopsis: string;
   aboutParagraphs: string[];
   coverImage: string;
@@ -71,10 +79,10 @@ export const HERO_SCENES: SceneItem[] = [
   {
     id: 'bridge',
     title: 'The bridge',
-    hindiCaption: 'वानर सेना द्वारा सागर पर रामसेतु निर्माण',
-    englishCaption: 'The vanara builders carrying stones across restless waves.',
-    image: '/art/scene-bridge.webp',
-    alt: 'Sepia sketch of vanara bridge builders lifting boulders across sea waves',
+    hindiCaption: 'सागर के उस पार की ओर बढ़ता पथ',
+    englishCaption: 'Across the southern waters toward golden Lanka.',
+    image: '/art/horizon-landscape.webp',
+    alt: 'Sepia watercolor sketch looking across the ocean toward coastal mountains',
   },
 ];
 
@@ -84,19 +92,27 @@ export const BOOKS_CATALOGUE: BookItem[] = [
     sku: 'CHIT-RAM-001',
     title: 'Samudra Ke Us Paar',
     hindiTitle: 'समुद्र के उस पार',
+    series: 'रामायण',
+    editionLabel: 'भाग 1',
+    part: 1,
+    edition: 'illustrated-27',
     collection: 'Ramayana',
     language: 'Hindi',
-    totalPages: 10,
+    totalPages: 27,
     samplePageCount: 3,
+    chaptersCount: 5,
     format: 'Illustrated PDF',
-    checkoutFormatLabel: 'Hindi · Digital PDF',
+    checkoutFormatLabel: 'Hindi · 27 Illustrated Pages · 5 Chapters',
     pricePaise: 4900,
     availability: 'available',
+    hindiDescription:
+      'जब जामवंत ने हनुमान को उनकी भूली हुई शक्ति का स्मरण कराया, तब आरम्भ हुई एक ऐसी यात्रा जिसने समुद्र की सीमाओं को भी छोटा कर दिया। स्वर्ण नगरी लंका से अशोक वाटिका तक, माता सीता के संदेश से रामसेतु के निर्माण तक, अनुभव कीजिए भक्ति, साहस और विश्वास की यह अद्भुत चित्रकथा।',
+    credit: 'रामायण का रचनात्मक पुनर्कथन · एआई की सहायता से बने चित्र',
     synopsis: 'Jamvant reminds Hanuman of a strength he had forgotten.',
     aboutParagraphs: [
-      'Illustrated in a hand-drawn travel sketchbook style with sepia ink crosshatching and translucent watercolor washes.',
-      'An original Hindi retelling spanning 10 illustrated pages, including four scenes with Jamvant. Enjoy pages 1–3 in the free preview before unlocking the complete digital edition.',
-      'Once unlocked in your library, resume reading seamlessly across phone and desktop with saved page progress and bookmarks.',
+      'जब जामवंत ने हनुमान को उनकी भूली हुई शक्ति का स्मरण कराया, तब आरम्भ हुई एक ऐसी यात्रा जिसने समुद्र की सीमाओं को भी छोटा कर दिया। स्वर्ण नगरी लंका से अशोक वाटिका तक, माता सीता के संदेश से रामसेतु के निर्माण तक, अनुभव कीजिए भक्ति, साहस और विश्वास की यह अद्भुत चित्रकथा।',
+      'Illustrated in a hand-drawn Indian watercolour sketchbook style across 27 story pages and 5 chapters. Enjoy pages 1–3 in the free preview before unlocking the complete digital edition for ₹49.',
+      'रामायण का रचनात्मक पुनर्कथन · एआई की सहायता से बने चित्र — Once unlocked in your library, resume reading seamlessly across phone and desktop with saved page progress and bookmarks.',
     ],
     coverImage: '/art/book-cover-samudra-3d.webp',
     coverPortraitImage: '/art/cover-samudra-portrait.webp',
@@ -310,9 +326,10 @@ export function filterCatalogueBooks(
   query: string,
   collection: 'All' | CollectionId,
   availableOnly = false,
+  books: BookItem[] = BOOKS_CATALOGUE,
 ): BookItem[] {
   const normalizedQuery = query.trim().toLowerCase();
-  return BOOKS_CATALOGUE.filter((book) => {
+  return books.filter((book) => {
     if (availableOnly && book.availability !== 'available') {
       return false;
     }

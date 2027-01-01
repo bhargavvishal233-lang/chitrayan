@@ -1,23 +1,27 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { getBookBySlug } from '../data/books';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { WishlistRow } from '../components/LibraryRow';
 import { EmptyState } from '../components/EmptyState';
 import { Footer } from '../components/Footer';
-import {
-  BotanicalCorner,
-  SaffronSwash,
-} from '../components/SketchIcons';
+import { BotanicalCorner, SaffronSwash } from '../components/SketchIcons';
 import { usePageMeta } from '../utils/usePageMeta';
 import './WishlistPage.css';
 
 export const WishlistPage: React.FC = () => {
-  const { wishlistSlugs } = useStore();
-  const savedBooks = wishlistSlugs
-    .map((slug) => getBookBySlug(slug))
-    .filter((b): b is NonNullable<typeof b> => Boolean(b));
+  const {
+    authReady,
+    isLoadingAccount,
+    isSignedIn,
+    wishlistSlugs,
+    getBookBySlug,
+  } = useStore();
+  const savedBooks = isSignedIn
+    ? wishlistSlugs
+        .map((slug) => getBookBySlug(slug))
+        .filter((b): b is NonNullable<typeof b> => Boolean(b))
+    : [];
 
   usePageMeta({
     title: 'My wishlist — Chitrayan · चित्रायन',
@@ -38,7 +42,21 @@ export const WishlistPage: React.FC = () => {
             </div>
           </header>
 
-          {savedBooks.length > 0 ? (
+          {!authReady || isLoadingAccount ? (
+            <EmptyState
+              variant="wishlist"
+              title="Loading your wishlist…"
+              description="Checking your account session."
+            />
+          ) : !isSignedIn ? (
+            <EmptyState
+              variant="wishlist"
+              title="Sign in for your personal wishlist"
+              description="Saved stories belong privately to your Chitrayan account and never leak between readers on the same device."
+              actionLabel="Sign in"
+              actionTo="/sign-in?returnTo=%2Fwishlist"
+            />
+          ) : savedBooks.length > 0 ? (
             <>
               <div className="wishlist-list" role="list">
                 {savedBooks.map((book) => (

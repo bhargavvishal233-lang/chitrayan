@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { STORE_CONFIG } from '../config/demo';
+import { STORE_CONFIG } from '../config/appConfig';
+import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { PaperSurface } from '../components/PaperSurface';
 import { Accordion } from '../components/Accordion';
@@ -11,12 +12,13 @@ import { usePageMeta } from '../utils/usePageMeta';
 import './PolicySupportPages.css';
 
 export const HelpPage: React.FC = () => {
+  const { siteContent } = useStore();
   usePageMeta({
     title: 'Help — Chitrayan · चित्रायन',
     description: 'Frequently asked questions about Chitrayan previews, orders, and reading.',
   });
 
-  const faqs = [
+  const defaultFaqs: Array<{ id: string; title: string; content: React.ReactNode }> = [
     {
       id: 'preview',
       title: 'How do free previews work?',
@@ -32,8 +34,9 @@ export const HelpPage: React.FC = () => {
       title: 'Where do unlocked books live?',
       content: (
         <p>
-          Once unlocked, stories appear in <Link to="/my-books">My Books</Link> and
-          preserve your reading page and bookmarks locally in this demo.
+          Once payment is verified, stories unlock permanently under your signed-in account
+          in <Link to="/my-books">My Books</Link> with per-account reading progress and
+          bookmarks stored securely in Cloud Firestore.
         </p>
       ),
     },
@@ -59,6 +62,21 @@ export const HelpPage: React.FC = () => {
     },
   ];
 
+  const faqs =
+    siteContent.faqs.length > 0
+      ? siteContent.faqs.map((item) => {
+          const richDefault = defaultFaqs.find((d) => d.id === item.id);
+          return {
+            id: item.id,
+            title: item.question,
+            content:
+              richDefault && item.answer.trim().length === 0
+                ? richDefault.content
+                : <p>{item.answer}</p>,
+          };
+        })
+      : defaultFaqs;
+
   return (
     <div className="policy-page">
       <SiteHeader />
@@ -69,7 +87,7 @@ export const HelpPage: React.FC = () => {
             <SaffronSwash variant="short" />
           </div>
           <p className="policy-card__lead">
-            Answers for reading, previews, demo checkout, and locating your unlocked eBooks.
+            Answers for previews, Razorpay checkout verification, and locating your unlocked eBooks.
           </p>
           <Accordion items={faqs} defaultOpenId="preview" />
           <div className="policy-card__actions">
@@ -89,11 +107,13 @@ export const HelpPage: React.FC = () => {
 
 export const ContactPage: React.FC = () => {
   const [searchParams] = useSearchParams();
+  const { siteContent } = useStore();
   const orderId = searchParams.get('orderId') ?? '';
+  const supportEmail = siteContent.supportEmail?.trim() || STORE_CONFIG.supportEmail;
 
   usePageMeta({
     title: 'Contact support — Chitrayan · चित्रायन',
-    description: 'Configurable support contact instructions for Chitrayan.',
+    description: 'Support contact instructions for Chitrayan.',
   });
 
   const mailtoSubject = encodeURIComponent(
@@ -115,15 +135,10 @@ export const ContactPage: React.FC = () => {
             <SaffronSwash variant="short" />
           </div>
 
-          <div className="policy-draft-note" role="note">
-            <strong>Demo phase notice:</strong> Live support ticket submission is disabled
-            in this frontend prototype so no fake submission confirmation is shown.
-          </div>
-
           <p>
             Configured support email:{' '}
-            <a href={`mailto:${STORE_CONFIG.supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}>
-              {STORE_CONFIG.supportEmail}
+            <a href={`mailto:${supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}>
+              {supportEmail}
             </a>
           </p>
 
@@ -138,9 +153,20 @@ export const ContactPage: React.FC = () => {
             reference ID. Never send payment card numbers, CVV, UPI PINs, or OTPs.
           </p>
 
+          {siteContent.aboutBody?.trim() && (
+            <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid rgba(50,27,16,0.12)' }}>
+              <h2 style={{ fontSize: '1.1rem', margin: '0 0 6px' }}>
+                {siteContent.aboutHeading || 'About Chitrayan'}
+              </h2>
+              <p className="policy-card__muted" style={{ margin: 0 }}>
+                {siteContent.aboutBody}
+              </p>
+            </div>
+          )}
+
           <div className="policy-card__actions">
             <a
-              href={`mailto:${STORE_CONFIG.supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}
+              href={`mailto:${supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}
               className="ink-btn ink-btn--primary ink-btn--md"
             >
               Compose support email
@@ -163,8 +189,8 @@ interface PolicyDocumentProps {
 
 const PolicyDocumentPage: React.FC<PolicyDocumentProps> = ({ title, sections }) => {
   usePageMeta({
-    title: `${title} (Draft) — Chitrayan · चित्रायन`,
-    description: `Draft ${title.toLowerCase()} document for Chitrayan review.`,
+    title: `${title} — Chitrayan · चित्रायन`,
+    description: `${title} document for Chitrayan.`,
   });
 
   return (
@@ -172,7 +198,6 @@ const PolicyDocumentPage: React.FC<PolicyDocumentProps> = ({ title, sections }) 
       <SiteHeader />
       <main id="main-content" className="app-main app-main--with-mobile-nav container-sketch policy-wrap">
         <PaperSurface variant="raised" showCorners className="policy-card">
-          <span className="policy-draft-badge">Draft policy for review only</span>
           <h1 className="policy-card__title">{title}</h1>
           <div className="policy-card__swash" aria-hidden="true">
             <SaffronSwash variant="short" />
@@ -207,12 +232,12 @@ export const PrivacyPage: React.FC = () => (
     title="Privacy Policy"
     sections={[
       {
-        heading: '1. Local demo storage',
-        body: 'In this frontend review build, your demo wishlist, reading progress, page bookmarks, and simulated orders are stored only in your browser localStorage. No analytics trackers or external identity services are active.',
+        heading: '1. Account-isolated storage',
+        body: 'Your Chitrayan profile, orders, active entitlements, wishlist, reading progress, and bookmarks are stored under your unique Firebase UID in Cloud Firestore protected by deny-by-default Security Rules. No reading data is shared across different accounts on the same device.',
       },
       {
-        heading: '2. Production review placeholder',
-        body: 'Before public launch (Stage 6), this draft policy will be updated with final merchant contact details, authenticated account retention rules, and Razorpay payment metadata disclosures.',
+        heading: '2. Authentication, payments, and deletion',
+        body: 'Sign-in uses Google Sign-In or email/password via Firebase Authentication. Card, UPI, and netbanking details are processed strictly by Razorpay. You can permanently delete your Chitrayan account from the Account view.',
       },
     ]}
   />
@@ -224,11 +249,11 @@ export const TermsPage: React.FC = () => (
     sections={[
       {
         heading: '1. Personal reading license',
-        body: 'Chitrayan illustrated storybooks and sketchbook artwork are intended for personal, non-commercial reading. Redistribution or re-uploading of protected chapters is not permitted.',
+        body: 'Chitrayan illustrated storybooks and sketchbook artwork are intended for personal, non-commercial reading by the purchasing account holder. Redistribution or re-uploading of protected pages or files is not permitted.',
       },
       {
-        heading: '2. Draft status',
-        body: 'These terms are provided as a structured draft for legal and merchant review prior to Stage 6 production launch.',
+        heading: '2. Account security',
+        body: 'Access to paid chapters beyond the public preview requires an authenticated session holding a verified active entitlement.',
       },
     ]}
   />
@@ -239,12 +264,12 @@ export const RefundsPage: React.FC = () => (
     title="Refund Policy"
     sections={[
       {
-        heading: '1. Digital deliveries',
-        body: 'Because digital storybooks unlock immediately upon payment confirmation, completed orders are generally non-refundable except in cases of verified duplicate charges or unresolved technical delivery failures.',
+        heading: '1. Digital deliveries and entitlement revocation',
+        body: 'Digital eBooks unlock automatically once payment is confirmed via signature and gateway capture verification. If a refund or chargeback dispute is processed, the corresponding order status is updated and reading access is revoked automatically.',
       },
       {
         heading: '2. Pending or failed payments',
-        body: 'Pending or failed payment attempts do not grant access and will not be billed twice. Draft terms are pending final merchant approval.',
+        body: 'Pending, failed, or cancelled checkout attempts do not grant access and duplicate pending orders are prevented automatically.',
       },
     ]}
   />

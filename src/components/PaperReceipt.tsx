@@ -10,18 +10,43 @@ import './PaperReceipt.css';
 interface PaperReceiptProps {
   book: BookItem;
   isProcessing: boolean;
-  onSimulatePayment: () => void;
-  demoNotice?: string;
+  onStartPayment: () => void;
+  paymentEnabled: boolean;
+  gatewayNotice?: string;
+  couponInput?: string;
+  onCouponInputChange?: (val: string) => void;
+  onApplyCoupon?: () => void;
+  onClearCoupon?: () => void;
+  appliedCoupon?: {
+    code: string;
+    discountPaise: number;
+    finalAmountPaise: number;
+  } | null;
+  couponError?: string | null;
+  applyingCoupon?: boolean;
 }
 
 export const PaperReceipt: React.FC<PaperReceiptProps> = ({
   book,
   isProcessing,
-  onSimulatePayment,
-  demoNotice = 'Demo checkout · No money will be charged',
+  onStartPayment,
+  paymentEnabled,
+  gatewayNotice = 'Razorpay Test Mode · Server-verified checkout',
+  couponInput = '',
+  onCouponInputChange,
+  onApplyCoupon,
+  onClearCoupon,
+  appliedCoupon = null,
+  couponError = null,
+  applyingCoupon = false,
 }) => {
+  const originalPaise = book.pricePaise;
+  const effectivePaise =
+    appliedCoupon && originalPaise !== null ? appliedCoupon.finalAmountPaise : originalPaise;
+  const originalFormatted =
+    originalPaise !== null ? formatInrFromPaise(originalPaise) : 'Unavailable';
   const totalFormatted =
-    book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : 'Unavailable';
+    effectivePaise !== null ? formatInrFromPaise(effectivePaise) : 'Unavailable';
 
   return (
     <div className="paper-receipt-wrap">
@@ -51,8 +76,53 @@ export const PaperReceipt: React.FC<PaperReceiptProps> = ({
 
         <div className="paper-receipt__line-item">
           <span>{book.title}</span>
-          <span>{totalFormatted}</span>
+          <span>{originalFormatted}</span>
         </div>
+
+        {onApplyCoupon && onCouponInputChange && (
+          <div className="paper-receipt__coupon">
+            {appliedCoupon ? (
+              <div className="paper-receipt__coupon-applied">
+                <span>
+                  Coupon <strong>{appliedCoupon.code}</strong> (−
+                  {formatInrFromPaise(appliedCoupon.discountPaise)})
+                </span>
+                <button
+                  type="button"
+                  className="paper-receipt__coupon-btn"
+                  onClick={onClearCoupon}
+                >
+                  Remove
+                </button>
+              </div>
+            ) : (
+              <div className="paper-receipt__coupon-row">
+                <input
+                  type="text"
+                  value={couponInput}
+                  onChange={(e) => onCouponInputChange(e.target.value.toUpperCase())}
+                  placeholder="Promo / coupon code"
+                  aria-label="Coupon code"
+                  className="paper-receipt__coupon-input"
+                  disabled={!paymentEnabled || isProcessing || applyingCoupon}
+                />
+                <button
+                  type="button"
+                  className="paper-receipt__coupon-btn"
+                  onClick={onApplyCoupon}
+                  disabled={!paymentEnabled || !couponInput.trim() || isProcessing || applyingCoupon}
+                >
+                  {applyingCoupon ? 'Checking…' : 'Apply'}
+                </button>
+              </div>
+            )}
+            {couponError && (
+              <p className="paper-receipt__coupon-error" role="alert">
+                {couponError}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="paper-receipt__total-row">
           <span className="paper-receipt__total-label">Total</span>
@@ -62,29 +132,32 @@ export const PaperReceipt: React.FC<PaperReceiptProps> = ({
         <div className="paper-receipt__cta">
           <InkButton
             type="button"
-            variant="primary"
+            variant={paymentEnabled ? 'primary' : 'disabled'}
             size="lg"
             fullWidth
+            disabled={!paymentEnabled}
             loading={isProcessing}
-            onClick={onSimulatePayment}
+            onClick={onStartPayment}
             iconLeft={<IconLock size={18} />}
           >
             {isProcessing
-              ? 'Processing demo payment…'
-              : `Simulate payment ${totalFormatted}`}
+              ? 'Connecting to Razorpay…'
+              : paymentEnabled
+                ? `Pay securely ${totalFormatted}`
+                : 'Payments paused (setup pending)'}
           </InkButton>
         </div>
 
         <div className="paper-receipt__security" role="note">
           <span className="paper-receipt__security-line" aria-hidden="true" />
           <span className="paper-receipt__security-text">
-            <IconLock size={14} /> {demoNotice}
+            <IconLock size={14} /> {gatewayNotice}
           </span>
           <span className="paper-receipt__security-line" aria-hidden="true" />
         </div>
 
         <p className="paper-receipt__delivery">
-          Your eBook will appear in <strong>My Books</strong>.
+          Unlocked automatically after payment verification in <strong>My Books</strong>.
         </p>
       </PaperSurface>
       <Tape angle="right" className="paper-receipt__tape-bottom" />

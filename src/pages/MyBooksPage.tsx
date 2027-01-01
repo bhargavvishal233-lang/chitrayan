@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { getBookBySlug } from '../data/books';
-import { IS_DEMO_MODE } from '../config/demo';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { LibraryRow } from '../components/LibraryRow';
@@ -16,8 +14,19 @@ import { usePageMeta } from '../utils/usePageMeta';
 import './MyBooksPage.css';
 
 export const MyBooksPage: React.FC = () => {
-  const { isSignedIn, ownedSlugs, wishlistSlugs, getReadingProgress } = useStore();
-  const [downloadModalSlug, setDownloadModalSlug] = useState<string | null>(null);
+  const {
+    authReady,
+    isLoadingAccount,
+    isSignedIn,
+    ownedSlugs,
+    wishlistSlugs,
+    getBookBySlug,
+    getReadingProgress,
+    getProtectedDownloadUrl,
+  } = useStore();
+  const [downloadModal, setDownloadModal] = useState<{ slug: string; message: string } | null>(
+    null,
+  );
 
   usePageMeta({
     title: 'My Books — Chitrayan · चित्रायन',
@@ -25,17 +34,15 @@ export const MyBooksPage: React.FC = () => {
     noIndex: true,
   });
 
-  if (!IS_DEMO_MODE) {
+  if (!authReady || isLoadingAccount) {
     return (
       <div className="my-books-page">
         <SiteHeader />
         <main id="main-content" className="app-main app-main--with-mobile-nav container-sketch">
           <EmptyState
             variant="bookshelf"
-            title="Reader authentication required"
-            description="Sign-in and protected library sync will be connected in production backend integration (Stage 6)."
-            actionLabel="Explore books"
-            actionTo="/explore"
+            title="Opening your library…"
+            description="Verifying your account session and purchased books."
           />
           <Footer />
         </main>
@@ -57,7 +64,21 @@ export const MyBooksPage: React.FC = () => {
     .filter((b): b is NonNullable<typeof b> => Boolean(b))
     .slice(0, 2);
 
-  const downloadBook = downloadModalSlug ? getBookBySlug(downloadModalSlug) : null;
+  const downloadBook = downloadModal ? getBookBySlug(downloadModal.slug) : null;
+
+  const handleDownloadClick = async (slug: string) => {
+    const res = await getProtectedDownloadUrl(slug);
+    if (res.ok && res.downloadUrl) {
+      window.open(res.downloadUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    setDownloadModal({
+      slug,
+      message: res.ok
+        ? 'Download URL unavailable right now.'
+        : res.message,
+    });
+  };
 
   return (
     <div className="my-books-page">
@@ -81,7 +102,6 @@ export const MyBooksPage: React.FC = () => {
             />
           </header>
 
-          {/* Library | Orders tab switch matching Board 09 */}
           <div className="my-books-tabs">
             <span className="my-books-tabs__rule" aria-hidden="true" />
             <div className="my-books-tabs__group" role="tablist" aria-label="My Books sections">
@@ -124,7 +144,9 @@ export const MyBooksPage: React.FC = () => {
                       key={book.slug}
                       book={book}
                       currentPage={progress.lastPage}
-                      onDownloadClick={() => setDownloadModalSlug(book.slug)}
+                      onDownloadClick={() => {
+                        void handleDownloadClick(book.slug);
+                      }}
                     />
                   );
                 })}
@@ -133,7 +155,7 @@ export const MyBooksPage: React.FC = () => {
               <EmptyState
                 variant="bookshelf"
                 title="No books yet"
-                description="Unlocked stories appear here so you can resume reading anytime across mobile and desktop."
+                description="Your personal library is currently empty. Unlocked stories appear here with your own saved page progress."
                 actionLabel="Explore books"
                 actionTo="/explore"
               />
@@ -189,34 +211,30 @@ export const MyBooksPage: React.FC = () => {
       </main>
 
       <Dialog
-        open={downloadBook !== null}
-        onClose={() => setDownloadModalSlug(null)}
-        title="PDF download unavailable in demo mode"
+        open={downloadBook !== null && downloadModal !== null}
+        onClose={() => setDownloadModal(null)}
+        title="Protected PDF delivery"
         maxWidth="520px"
       >
-        {downloadBook && (
+        {downloadBook && downloadModal && (
           <div className="download-unavailable-dialog">
-            <p>
-              Full illustrated PDF files for <strong>{downloadBook.title}</strong> are
-              held in private storage for production delivery (Stage 6) and are never
-              bundled in the public frontend.
-            </p>
+            <p>{downloadModal.message}</p>
             <p className="download-unavailable-dialog__alt">
-              You can read the demo edition right away in our online book reader or open
-              the 3-page free sample.
+              Continue reading <strong>{downloadBook.title}</strong> right away in the
+              online spread reader or review pages 1–3 in Free Preview.
             </p>
             <div className="download-unavailable-dialog__actions">
               <InkButton
                 to={`/read/${downloadBook.slug}?page=${getReadingProgress(downloadBook.slug).lastPage}`}
                 variant="primary"
-                onClick={() => setDownloadModalSlug(null)}
+                onClick={() => setDownloadModal(null)}
               >
                 Open online Reader
               </InkButton>
               <InkButton
                 to={`/books/${downloadBook.slug}/preview?page=1`}
                 variant="outline"
-                onClick={() => setDownloadModalSlug(null)}
+                onClick={() => setDownloadModal(null)}
               >
                 Read Free Sample (1–3)
               </InkButton>

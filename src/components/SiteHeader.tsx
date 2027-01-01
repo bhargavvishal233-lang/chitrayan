@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useStore } from '../state/storeContext';
 import { Logo } from './Logo';
 import { BotanicalCorner, IconArrowLeft, IconClose, IconMenu, SaffronSwash } from './SketchIcons';
@@ -19,6 +19,164 @@ const NAV_ITEMS = [
   { to: '/my-books', label: 'My Books', end: false },
 ] as const;
 
+const AccountProfileMenu: React.FC<{ accountTo: string }> = ({ accountTo }) => {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const {
+    isSignedIn,
+    readerName,
+    readerEmail,
+    readerAvatarUrl,
+    emailVerified,
+    accountRole,
+    isStaff,
+    signOut,
+  } = useStore();
+
+  useEffect(() => {
+    setOpen(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  if (!isSignedIn) {
+    return (
+      <Link to={accountTo} className="account-ink" title="Sign in">
+        Sign in
+      </Link>
+    );
+  }
+
+  const canOpenAdminDashboard = isStaff && emailVerified;
+  const roleLabel =
+    accountRole === 'owner'
+      ? 'Owner'
+      : accountRole === 'admin'
+        ? 'Admin'
+        : accountRole === 'content_editor'
+          ? 'Content Editor'
+          : 'Reader';
+
+  return (
+    <div className="account-menu" ref={wrapRef}>
+      <button
+        type="button"
+        className="account-ink account-menu__trigger"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label="Open profile menu"
+        title={`Signed in as ${readerName}`}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        {readerAvatarUrl ? (
+          <img
+            src={readerAvatarUrl}
+            alt=""
+            className="account-menu__avatar"
+            referrerPolicy="no-referrer"
+          />
+        ) : null}
+        <span>Account</span>
+        <span className="account-menu__caret" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+
+      {open && (
+        <div className="account-dropdown" role="menu" aria-label="Account profile dropdown">
+          <div className="account-dropdown__header">
+            <div className="account-dropdown__identity">
+              <strong className="account-dropdown__name">{readerName}</strong>
+              {readerEmail && <span className="account-dropdown__email">{readerEmail}</span>}
+            </div>
+            {canOpenAdminDashboard && (
+              <span className="account-dropdown__role">{roleLabel}</span>
+            )}
+          </div>
+
+          <div className="account-dropdown__links">
+            <Link
+              to={accountTo}
+              role="menuitem"
+              className="account-dropdown__item"
+              onClick={() => setOpen(false)}
+            >
+              Profile &amp; Account
+            </Link>
+            <Link
+              to="/my-books"
+              role="menuitem"
+              className="account-dropdown__item"
+              onClick={() => setOpen(false)}
+            >
+              My Books
+            </Link>
+            <Link
+              to="/wishlist"
+              role="menuitem"
+              className="account-dropdown__item"
+              onClick={() => setOpen(false)}
+            >
+              Wishlist
+            </Link>
+            <Link
+              to="/orders"
+              role="menuitem"
+              className="account-dropdown__item"
+              onClick={() => setOpen(false)}
+            >
+              Orders &amp; Receipts
+            </Link>
+          </div>
+
+          {canOpenAdminDashboard && (
+            <button
+              type="button"
+              className="account-dropdown__admin-btn"
+              onClick={() => {
+                setOpen(false);
+                navigate('/admin');
+              }}
+            >
+              Admin Dashboard
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            className="account-dropdown__signout"
+            onClick={() => {
+              setOpen(false);
+              void signOut().then(() => navigate('/', { replace: true }));
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const SiteHeader: React.FC<SiteHeaderProps> = ({
   mode = 'default',
   backTo = '/explore',
@@ -27,22 +185,14 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
-  const { isSignedIn, readerName } = useStore();
+  const { isSignedIn, isStaff, emailVerified } = useStore();
+  const canOpenAdminDashboard = isSignedIn && isStaff && emailVerified;
   const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
   const accountTo =
     location.pathname === '/sign-in'
       ? `/sign-in${location.search}`
       : `/sign-in?returnTo=${returnTo}`;
-  const account =
-    mode === 'default' ? (
-      <Link
-        to={accountTo}
-        className="account-ink"
-        title={isSignedIn ? `Signed in as ${readerName}` : 'Sign in'}
-      >
-        {isSignedIn ? 'Account' : 'Sign in'}
-      </Link>
-    ) : null;
+  const account = mode === 'default' ? <AccountProfileMenu accountTo={accountTo} /> : null;
 
   useEffect(() => {
     setMenuOpen(false);
@@ -160,6 +310,7 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
             ))}
           </div>
           <div className="site-header__drawer-secondary">
+            {canOpenAdminDashboard && <Link to="/admin">Admin Dashboard</Link>}
             <Link to="/orders">Orders</Link>
             <Link to="/help">Help</Link>
             <Link to="/contact">Contact</Link>

@@ -141,25 +141,28 @@
   }
 
   .story-hero__copy-col {
-    justify-content: space-between;
-    padding: 4px 10px 4px 0;
+    justify-content: center;
+    padding: 0;
   }
 
   .story-hero__sun-motif {
     display: block;
-    align-self: flex-end;
-    width: clamp(200px, 21vw, 310px);
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 43%;
     height: auto;
-    margin-right: -4px;
     mix-blend-mode: multiply;
-    mask-image: radial-gradient(ellipse at center, #000 54%, transparent 96%);
-    -webkit-mask-image: radial-gradient(ellipse at center, #000 54%, transparent 96%);
+    mask-image: radial-gradient(ellipse closest-side, #000 55%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse closest-side, #000 55%, transparent 100%);
   }
 
   .story-hero__mountains {
-    align-self: flex-end;
-    width: clamp(240px, 25vw, 380px);
-    margin-top: 2px;
-    margin-right: -8px;
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    width: 56%;
+    margin-top: 0;
+    opacity: 0.65;
   }
 }

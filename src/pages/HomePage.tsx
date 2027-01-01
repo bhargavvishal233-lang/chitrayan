@@ -1,5 +1,6 @@
 import React from 'react';
-import { FEATURED_BOOK, getBookBySlug } from '../data/books';
+import { Link } from 'react-router-dom';
+import { FEATURED_BOOK } from '../data/books';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { StoryHero } from '../components/StoryHero';
@@ -43,7 +44,7 @@ const HOW_IT_WORKS_STEPS = [
   {
     id: 'buy',
     label: 'Buy once',
-    hint: 'Unlock all 10 illustrated pages in seconds',
+    hint: 'Unlock all 27 illustrated pages across 5 chapters',
     image: '/art/step-buy.webp',
     alt: 'Engraved golden lotus coin',
   },
@@ -57,7 +58,13 @@ const HOW_IT_WORKS_STEPS = [
 ];
 
 export const HomePage: React.FC = () => {
-  const { isSignedIn, ownedSlugs, getReadingProgress } = useStore();
+  const { isSignedIn, ownedSlugs, getReadingProgress, getBookBySlug, catalogue, siteContent } =
+    useStore();
+  const featuredBook =
+    (siteContent.featuredBookSlug ? catalogue.find((b) => b.slug === siteContent.featuredBookSlug) : undefined) ??
+    catalogue.find((b) => b.slug === FEATURED_BOOK.slug) ??
+    catalogue.find((b) => b.availability === 'available') ??
+    FEATURED_BOOK;
   const ownedBooks = isSignedIn
     ? ownedSlugs
         .map((slug) => getBookBySlug(slug))
@@ -75,7 +82,34 @@ export const HomePage: React.FC = () => {
       <SiteHeader />
 
       <main id="main-content" className="app-main app-main--with-mobile-nav">
-        <StoryHero book={FEATURED_BOOK} />
+        {siteContent.announcementEnabled && siteContent.announcementText.trim() && (
+          <div className="home-announcement" role="region" aria-label="Announcement">
+            <div className="container-sketch home-announcement__inner">
+              <span>{siteContent.announcementText}</span>
+              {siteContent.announcementLink &&
+                (siteContent.announcementLink.startsWith('/') ? (
+                  <Link to={siteContent.announcementLink} className="home-announcement__link">
+                    Explore →
+                  </Link>
+                ) : /^https?:\/\//i.test(siteContent.announcementLink) ? (
+                  <a
+                    href={siteContent.announcementLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="home-announcement__link"
+                  >
+                    Learn more →
+                  </a>
+                ) : null)}
+            </div>
+          </div>
+        )}
+
+        <StoryHero
+          book={featuredBook}
+          eyebrowOverride={siteContent.heroEyebrowOverride}
+          subtitleOverride={siteContent.heroSubtitleOverride}
+        />
 
         {isSignedIn && ownedBooks.length > 0 && (
           <section
@@ -175,14 +209,19 @@ export const HomePage: React.FC = () => {
           </div>
 
           <div className="home-collections__grid">
-            {COLLECTIONS.map((col) => (
-              <CollectionTile
-                key={col.id}
-                collection={col.id}
-                image={col.image}
-                alt={col.alt}
-              />
-            ))}
+            {COLLECTIONS.map((col) => {
+              const cmsCol = Array.isArray(siteContent.collections)
+                ? siteContent.collections.find((c) => c.id === col.id)
+                : undefined;
+              return (
+                <CollectionTile
+                  key={col.id}
+                  collection={col.id}
+                  image={cmsCol?.image || col.image}
+                  alt={cmsCol?.description || col.alt}
+                />
+              );
+            })}
           </div>
         </section>
 
