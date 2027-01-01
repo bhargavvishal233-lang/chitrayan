@@ -19,7 +19,7 @@
     "@fontsource/lora": "^5.2.5",
     "@fontsource/noto-serif-devanagari": "^5.2.5",
     "firebase": "^12.19.0",
-    "firebase-admin": "^14.7.0",
+    "firebase-admin": "^13.8.0",
     "razorpay": "^2.9.9",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
