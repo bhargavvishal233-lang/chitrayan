@@ -462,6 +462,15 @@ function setupFetchMock() {
         });
       }
 
+      if (url.startsWith('/api/admin/session')) {
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
+        const role = String(harness.docs.get(`users/${uid}`)?.role || 'reader');
+        if (!['owner', 'admin', 'content_editor'].includes(role)) {
+          return jsonRes({ ok: false, code: 'FORBIDDEN', message: 'Admin privileges required.' }, 403);
+        }
+        return jsonRes({ ok: true, uid, role, emailVerified: true });
+      }
+
       if (url.startsWith('/api/admin/overview')) {
         if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
         const role = String(harness.docs.get(`users/${uid}`)?.role || 'reader');

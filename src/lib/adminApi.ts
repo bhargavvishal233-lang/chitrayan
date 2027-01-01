@@ -148,6 +148,21 @@ function authHeaders(idToken: string): Record<string, string> {
   };
 }
 
+export async function adminVerifySession(
+  idToken: string,
+  signal?: AbortSignal,
+): Promise<{ ok: true; uid: string; role: AccountRole; emailVerified: boolean } | ApiErrorResult> {
+  return fetchJsonSafe<{ ok: true; uid: string; role: AccountRole; emailVerified: boolean }>(
+    '/api/admin/session',
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${idToken}` },
+      cache: 'no-store',
+      signal,
+    },
+  );
+}
+
 export async function adminFetchOverview(
   idToken: string,
   params?: { range?: DateRangePreset; from?: string; to?: string },

@@ -1,13 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, NavLink, Navigate, useNavigate } from 'react-router-dom';
+import React, { createContext, useContext, useMemo, useState } from 'react';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { useStore } from '../../state/storeContext';
-import { isStaffClientRole, type AdminOverviewSuccess } from '../../lib/backendApi';
-import { adminFetchOverview } from '../../lib/adminApi';
-import { EmptyState } from '../EmptyState';
-import { PaperSurface } from '../PaperSurface';
+import type { AdminOverviewSuccess } from '../../lib/backendApi';
 import { BookMarkArt } from '../Logo';
-import { SiteHeader } from '../SiteHeader';
 import '../../pages/admin/AdminTheme.css';
+
+export interface AdminSessionContextValue {
+  quickIndex: AdminOverviewSuccess | null;
+  idleRemainingSec: number;
+  extendSession: () => void;
+  clearAdminCache: () => void;
+}
+
+export const AdminSessionContext = createContext<AdminSessionContextValue>({
+  quickIndex: null,
+  idleRemainingSec: 15 * 60,
+  extendSession: () => {},
+  clearAdminCache: () => {},
+});
 
 interface NavEntry {
   to: string;
@@ -33,7 +43,7 @@ const ADMIN_NAV: NavEntry[] = [
   { to: '/admin/settings', label: 'Settings & Owner', icon: '⚙', minRole: 'admin' },
 ];
 
-function roleRank(role: string): number {
+export function roleRank(role: string): number {
   if (role === 'owner') return 3;
   if (role === 'admin') return 2;
   if (role === 'content_editor') return 1;
@@ -56,21 +66,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   children,
 }) => {
   const navigate = useNavigate();
-  const {
-    authReady,
-    isLoadingAccount,
-    isSignedIn,
-    userId,
-    accountRole,
-    emailVerified,
-    readerName,
-    readerEmail,
-    withAdminAuth,
-    resendVerificationEmail,
-    refreshEmailVerification,
-    signOut,
-    showToast,
-  } = useStore();
+  const { accountRole, readerName, readerEmail, signOut } = useStore();
+  const { quickIndex, idleRemainingSec, extendSession, clearAdminCache } =
+    useContext(AdminSessionContext);
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -83,76 +81,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   });
   const [searchText, setSearchText] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
-  const [quickIndex, setQuickIndex] = useState<AdminOverviewSuccess | null>(null);
-  const [serverAuthState, setServerAuthState] = useState<'idle' | 'checking' | 'authorized' | 'denied'>('idle');
-  const [serverAuthError, setServerAuthError] = useState<string | null>(null);
-  const [lastActivityMs, setLastActivityMs] = useState(() => Date.now());
-  const [idleRemainingSec, setIdleRemainingSec] = useState(15 * 60);
-
-  // Clear cached admin data on logout or account switch; confirm server-side authorization BEFORE mounting children.
-  useEffect(() => {
-    setQuickIndex(null);
-    setSearchText('');
-    setNotifOpen(false);
-
-    if (!authReady || isLoadingAccount) {
-      setServerAuthState('checking');
-      setServerAuthError(null);
-      return;
-    }
-    if (!isSignedIn || !isStaffClientRole(accountRole) || !emailVerified) {
-      setServerAuthState('idle');
-      setServerAuthError(null);
-      return;
-    }
-
-    const ac = new AbortController();
-    setServerAuthState('checking');
-    setServerAuthError(null);
-    void withAdminAuth((token) => adminFetchOverview(token, { range: '30d' }, ac.signal)).then(
-      (res) => {
-        if (ac.signal.aborted) return;
-        if (res.ok) {
-          setQuickIndex(res);
-          setServerAuthState('authorized');
-        } else {
-          setQuickIndex(null);
-          setServerAuthState('denied');
-          setServerAuthError(res.message);
-        }
-      },
-    );
-    return () => ac.abort();
-  }, [authReady, isLoadingAccount, isSignedIn, userId, accountRole, emailVerified, withAdminAuth]);
-
-  // 15-minute admin inactivity timeout with early warning banner & clean signOut on expiry
-  useEffect(() => {
-    if (serverAuthState !== 'authorized') return;
-    const IDLE_LIMIT_MS = 15 * 60 * 1000;
-    const bump = () => setLastActivityMs(Date.now());
-    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
-    for (const ev of events) {
-      window.addEventListener(ev, bump, { passive: true });
-    }
-    const timer = window.setInterval(() => {
-      const remMs = IDLE_LIMIT_MS - (Date.now() - lastActivityMs);
-      const remSec = Math.max(0, Math.ceil(remMs / 1000));
-      setIdleRemainingSec(remSec);
-      if (remSec <= 0) {
-        window.clearInterval(timer);
-        setQuickIndex(null);
-        void signOut().finally(() => {
-          navigate('/sign-in?reason=admin_idle_timeout', { replace: true });
-        });
-      }
-    }, 10000);
-    return () => {
-      for (const ev of events) {
-        window.removeEventListener(ev, bump);
-      }
-      window.clearInterval(timer);
-    };
-  }, [serverAuthState, lastActivityMs, signOut, navigate]);
 
   const toggleTheme = () => {
     setDarkTheme((prev) => {
@@ -235,114 +163,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     return notes;
   }, [quickIndex]);
 
-  if (authReady && !isSignedIn) {
-    return <Navigate to="/sign-in?returnTo=%2Fadmin" replace />;
-  }
-
-  if (!authReady || isLoadingAccount) {
-    return (
-      <div className="policy-page">
-        <SiteHeader />
-        <main id="main-content" className="app-main container-sketch policy-wrap">
-          <PaperSurface variant="raised" showCorners className="policy-card">
-            <p>Verifying administrator permissions…</p>
-          </PaperSurface>
-        </main>
-      </div>
-    );
-  }
-
-  if (!isStaffClientRole(accountRole)) {
-    return (
-      <div className="policy-page">
-        <SiteHeader />
-        <main id="main-content" className="app-main container-sketch policy-wrap">
-          <EmptyState
-            variant="bookshelf"
-            title="Admin access denied"
-            description="Your account holds standard reader privileges. Dashboard routes and APIs are restricted to verified Owner, Admin, and Content Editor accounts."
-            actionLabel="Back to My Books"
-            actionTo="/my-books"
-          />
-        </main>
-      </div>
-    );
-  }
-
-  if (!emailVerified) {
-    return (
-      <div className="policy-page">
-        <SiteHeader />
-        <main id="main-content" className="app-main container-sketch policy-wrap">
-          <PaperSurface variant="raised" showCorners className="policy-card">
-            <span className="policy-draft-badge">Email Verification Required</span>
-            <h1 className="policy-card__title">Verify administrator email</h1>
-            <p>
-              Every staff endpoint enforces a verified email claim on your Firebase ID token.
-              Check your inbox for <strong>{readerEmail}</strong>, then refresh below.
-            </p>
-            <div className="policy-card__actions">
-              <button
-                type="button"
-                className="admin-btn admin-btn--primary"
-                onClick={() => {
-                  void refreshEmailVerification().then((verified) => {
-                    showToast(
-                      verified
-                        ? 'Email verified and ID token refreshed.'
-                        : 'Email not verified yet in Firebase Auth.',
-                    );
-                  });
-                }}
-              >
-                I’ve verified — refresh
-              </button>
-              <button
-                type="button"
-                className="admin-btn"
-                onClick={() => {
-                  void resendVerificationEmail().then((res) => {
-                    if (res.error) showToast(res.error);
-                  });
-                }}
-              >
-                Resend verification email
-              </button>
-            </div>
-          </PaperSurface>
-        </main>
-      </div>
-    );
-  }
-
   const callerRank = roleRank(accountRole);
   const insufficientForPage = callerRank < roleRank(requiredMinRole);
-
-  if (serverAuthState !== 'authorized') {
-    return (
-      <div className="policy-page">
-        <SiteHeader />
-        <main id="main-content" className="app-main container-sketch policy-wrap">
-          {serverAuthState === 'denied' ? (
-            <EmptyState
-              variant="bookshelf"
-              title="Server authorization denied"
-              description={
-                serverAuthError ||
-                'Your Firebase session could not be verified for administrative access on the server.'
-              }
-              actionLabel="Sign in again"
-              actionTo="/sign-in?returnTo=%2Fadmin"
-            />
-          ) : (
-            <PaperSurface variant="raised" showCorners className="policy-card">
-              <p>Confirming server-side Firebase Admin authorization…</p>
-            </PaperSurface>
-          )}
-        </main>
-      </div>
-    );
-  }
 
   return (
     <div
@@ -482,7 +304,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               type="button"
               className="admin-icon-pill"
               onClick={() => {
-                setQuickIndex(null);
+                clearAdminCache();
                 void signOut().then(() => navigate('/sign-in', { replace: true }));
               }}
               aria-label="Lock and sign out of admin studio"
@@ -518,10 +340,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <button
                   type="button"
                   className="admin-btn admin-btn--primary"
-                  onClick={() => {
-                    setLastActivityMs(Date.now());
-                    setIdleRemainingSec(15 * 60);
-                  }}
+                  onClick={extendSession}
                 >
                   Extend Admin Session
                 </button>

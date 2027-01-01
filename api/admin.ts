@@ -33,8 +33,11 @@ import {
 } from './_lib/admin/users.js';
 import {
   enforceCorsAndCsrf,
+  getFirebaseAdmin,
   handleCorsPreflight,
+  hasFirebaseServerConfig,
   jsonNoStore,
+  requirePermission,
   withSecurityCorsHeaders,
 } from './_lib/firebaseAdmin.js';
 
@@ -54,6 +57,19 @@ async function routeAdmin(request: Request, method: 'GET' | 'POST' | 'PATCH' | '
   const resource = resolveAdminResource(request);
   if (method === 'GET') {
     switch (resource) {
+      case 'session': {
+        if (!hasFirebaseServerConfig()) {
+          return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
+        }
+        const admin = getFirebaseAdmin();
+        const authRes = await requirePermission(request, admin, 'books:read');
+        if ('response' in authRes) return authRes.response;
+        const { ctx } = authRes;
+        return jsonNoStore(
+          { ok: true, uid: ctx.uid, role: ctx.role, emailVerified: ctx.emailVerified },
+          200,
+        );
+      }
       case 'overview':
       case 'analytics':
         return adminOverviewGet(request);

@@ -19,6 +19,8 @@
   min-height: 100dvh;
   display: grid;
   grid-template-columns: 1fr;
+  max-width: 100%;
+  overflow-x: clip;
   background-color: var(--adm-bg);
   color: var(--adm-ink);
   font-family: var(--font-latin);
@@ -177,6 +179,7 @@
 /* Top bar & Workspace */
 .admin-workspace {
   min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -199,9 +202,10 @@
 .admin-topbar__left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
-  flex: 1;
+  max-width: 100%;
+  flex: 1 1 220px;
 }
 
 .admin-mobile-menu-btn {
@@ -277,9 +281,12 @@
 
 .admin-topbar__right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .admin-icon-pill {
@@ -352,7 +359,16 @@
   padding: clamp(16px, 2.5vw, 28px);
   display: grid;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
   animation: adminFadeIn 220ms ease-out;
+}
+
+.admin-main > *,
+.admin-two-col > *,
+.admin-kpi-grid > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 @keyframes adminFadeIn {
