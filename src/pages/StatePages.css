@@ -55,19 +55,6 @@
   flex: 0 1 auto;
 }
 
-.google-oauth-btn__tag {
-  margin-left: auto;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--color-muted);
-  background-color: var(--color-ochre-soft);
-  padding: 2px 7px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
 .oauth-notice {
   padding: 10px 12px;
   border-radius: 8px;

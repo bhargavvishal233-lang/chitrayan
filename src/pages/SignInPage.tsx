@@ -261,7 +261,6 @@ export const SignInPage: React.FC = () => {
         <span className="google-oauth-btn__label">
           {busy ? 'Please wait…' : 'Continue with Google'}
         </span>
-        <span className="google-oauth-btn__tag">Firebase Auth</span>
       </button>
 
       <div className="oauth-divider" aria-hidden="true">
@@ -584,7 +583,7 @@ export const SignInPage: React.FC = () => {
             description="Sign in with your Google account or email so your library, wishlist, and reading progress stay uniquely yours."
             metaNote={
               firebaseConfigured
-                ? 'New accounts start with an empty library and free preview access to pages 1–3.'
+                ? undefined
                 : 'Backend configuration pending (`VITE_FIREBASE_*`).'
             }
             extraContent={authInteractiveBlock}
