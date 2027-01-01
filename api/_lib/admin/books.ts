@@ -454,14 +454,17 @@ export async function DELETE(request: Request): Promise<Response> {
   }
 
   // Strictly prevent permanent deletion of books with any existing orders or entitlements.
-  const [ordersById, ordersBySlug, entById, entBySlug] = await Promise.all([
+  const [ordersById, ordersBySlug, entGroupSnap] = await Promise.all([
     admin.db.collection('orders').where('bookId', '==', slug).limit(1).get(),
     admin.db.collection('orders').where('bookSlug', '==', slug).limit(1).get(),
-    admin.db.collectionGroup('entitlements').where('bookId', '==', slug).limit(1).get(),
-    admin.db.collectionGroup('entitlements').where('bookSlug', '==', slug).limit(1).get(),
+    admin.db.collectionGroup('entitlements').get(),
   ]);
+  const hasEntitlement = entGroupSnap.docs.some((d) => {
+    const data = d.data();
+    return d.id === slug || data.bookId === slug || data.bookSlug === slug;
+  });
 
-  if (!ordersById.empty || !ordersBySlug.empty || !entById.empty || !entBySlug.empty) {
+  if (!ordersById.empty || !ordersBySlug.empty || hasEntitlement) {
     await writeAuditLog(admin.db, {
       actorUid: uid,
       actorRole: role,
