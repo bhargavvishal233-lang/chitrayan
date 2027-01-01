@@ -15,7 +15,18 @@ import {
 import { BOOKS_CATALOGUE, type BookItem, type CollectionId, type GalleryItem } from '../data/books';
 import type { StorySpreadPage } from '../data/samplePages';
 
-export type AccountRole = 'reader' | 'admin';
+export type AccountRole = 'reader' | 'content_editor' | 'admin' | 'owner';
+
+export function parseClientRole(raw: unknown): AccountRole {
+  if (raw === 'owner' || raw === 'admin' || raw === 'content_editor') {
+    return raw;
+  }
+  return 'reader';
+}
+
+export function isStaffClientRole(role: AccountRole): boolean {
+  return role === 'owner' || role === 'admin' || role === 'content_editor';
+}
 
 export type OrderStatus =
   | 'confirmed'
@@ -149,8 +160,17 @@ export interface AdminBookDoc extends BookItem {
 
 export interface AdminOverviewSuccess {
   ok: true;
+  viewerRole?: AccountRole;
+  range?: {
+    rangeKey: string;
+    startMs: number;
+    endMs: number;
+    startIso: string;
+    endIso: string;
+  };
   stats: {
     booksCount: number;
+    publishedBooksCount?: number;
     usersCount: number;
     ordersCount: number;
     paidOrdersCount: number;
@@ -161,7 +181,28 @@ export interface AdminOverviewSuccess {
     grossRevenuePaise: number;
     refundedAmountPaise: number;
     netRevenuePaise: number;
+    todayRevenuePaise?: number;
+    monthlyRevenuePaise?: number;
+    activeReadersCount?: number;
+    totalWishlists?: number;
+    readingCompletionRatePct?: number;
     totalBookmarksSaved: number;
+  };
+  charts?: {
+    dailySales: Array<{ day: string; salesCount: number; revenuePaise: number }>;
+    weeklySales: Array<{ week: string; salesCount: number; revenuePaise: number }>;
+    monthlyRevenue: Array<{ month: string; salesCount: number; revenuePaise: number }>;
+    readerGrowth: Array<{ day: string; count: number }>;
+    bestSellingBooks: Array<{ bookId: string; title: string; ordersCount: number; revenuePaise: number }>;
+    funnel: {
+      bookViews: number;
+      previewStarts: number;
+      previewCompletes: number;
+      wishlistAdds: number;
+      checkoutStarts: number;
+      purchases: number;
+      completedReaders: number;
+    };
   };
   books: Array<Record<string, unknown>>;
   chaptersByBook: Record<
@@ -172,12 +213,14 @@ export interface AdminOverviewSuccess {
     }
   >;
   users: Array<Record<string, unknown>>;
+  recentUsers?: Array<Record<string, unknown>>;
   orders: Array<Record<string, unknown>>;
   readingAnalytics: Array<{
     bookId: string;
     activeReaders: number;
     averagePage: number;
     completedCount: number;
+    completionRatePct?: number;
     bookmarkCount: number;
   }>;
   recentEvents: Array<Record<string, unknown>>;
@@ -261,7 +304,7 @@ function mapBookDoc(id: string, data: Record<string, unknown>): BookItem {
   };
 }
 
-async function fetchJsonSafe<T>(url: string, init: RequestInit): Promise<T | ApiErrorResult> {
+export async function fetchJsonSafe<T>(url: string, init: RequestInit): Promise<T | ApiErrorResult> {
   try {
     const res = await fetch(url, init);
     const contentType = res.headers.get('content-type') || '';
@@ -427,7 +470,7 @@ export async function fetchUserAccountSnapshot(
           'Reader',
         photoURL: typeof pData.photoURL === 'string' ? pData.photoURL : user.photoURL,
         emailVerified: Boolean(user.emailVerified || pData.emailVerified),
-        role: pData.role === 'admin' ? 'admin' : 'reader',
+        role: parseClientRole(pData.role),
         disabled: Boolean(pData.disabled),
       }
     : {
@@ -536,6 +579,7 @@ export async function apiCreateOrder(
   idToken: string,
   bookSlug: string,
   signal?: AbortSignal,
+  couponCode?: string,
 ): Promise<CreateOrderSuccess | ApiErrorResult> {
   return fetchJsonSafe<CreateOrderSuccess>('/api/checkout/create-order', {
     method: 'POST',
@@ -543,7 +587,7 @@ export async function apiCreateOrder(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify({ bookSlug }),
+    body: JSON.stringify(couponCode ? { bookSlug, couponCode } : { bookSlug }),
     signal,
   });
 }

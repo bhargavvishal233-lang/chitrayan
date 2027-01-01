@@ -53,7 +53,13 @@ import {
   fetchBackendHealth,
   fetchPublicBooks,
   fetchUserAccountSnapshot,
+  isStaffClientRole,
 } from '../lib/backendApi';
+import {
+  DEFAULT_STOREFRONT_CONTENT,
+  type SiteContentData,
+  fetchStoreSiteContent,
+} from '../lib/adminApi';
 
 const LEGACY_LOCAL_STATE_KEYS = [
   'chitrayan.store.state.v1',
@@ -88,6 +94,12 @@ interface StoreContextValue {
   readerAvatarUrl: string | null;
   emailVerified: boolean;
   accountRole: AccountRole;
+  isStaff: boolean;
+  siteContent: SiteContentData;
+  refreshSiteContent: () => Promise<void>;
+  withAdminAuth: <T extends { ok: true }>(
+    fn: (token: string) => Promise<T | ApiErrorResult>,
+  ) => Promise<T | ApiErrorResult>;
   firebaseConfigured: boolean;
   firebaseConfigError: string | null;
   backendHealth: BackendHealthStatus;
@@ -134,7 +146,7 @@ interface StoreContextValue {
   refreshAccountSnapshot: () => Promise<void>;
   refreshCatalogue: () => Promise<void>;
   refreshBackendHealth: () => Promise<BackendHealthStatus>;
-  startCheckoutOrder: (slug: string) => Promise<CreateOrderSuccess | ApiErrorResult>;
+  startCheckoutOrder: (slug: string, couponCode?: string) => Promise<CreateOrderSuccess | ApiErrorResult>;
   verifyCheckoutPayment: (payload: {
     orderId: string;
     razorpay_order_id: string;
@@ -201,6 +213,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
 
   const [catalogue, setCatalogue] = useState<BookItem[]>(BOOKS_CATALOGUE);
+  const [siteContent, setSiteContent] = useState<SiteContentData>(DEFAULT_STOREFRONT_CONTENT);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [entitlements, setEntitlements] = useState<Record<string, EntitlementRecord>>({});
   const [wishlistSlugs, setWishlistSlugs] = useState<string[]>([]);
@@ -420,6 +433,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       fetchAbortRef.current?.abort();
     };
   }, [firebase, clearAccountState, loadSnapshotForUser]);
+
+  const refreshSiteContent = useCallback(async () => {
+    const content = await fetchStoreSiteContent();
+    setSiteContent(content);
+  }, []);
+
+  useEffect(() => {
+    void refreshSiteContent();
+  }, [refreshSiteContent]);
 
   const getBookBySlug = useCallback(
     (slug: string | undefined): BookItem | undefined => {
@@ -917,10 +939,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const startCheckoutOrder = useCallback(
-    async (slug: string): Promise<CreateOrderSuccess | ApiErrorResult> => {
+    async (slug: string, couponCode?: string): Promise<CreateOrderSuccess | ApiErrorResult> => {
       setIsProcessingCheckout(true);
       try {
-        const res = await callWithAuthRetry((token) => apiCreateOrder(token, slug));
+        const res = await callWithAuthRetry((token) =>
+          apiCreateOrder(token, slug, undefined, couponCode),
+        );
         if (res.ok) await refreshAccountSnapshot();
         return res;
       } finally {
@@ -1045,6 +1069,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       readerAvatarUrl: profile?.photoURL ?? authUser?.photoURL ?? null,
       emailVerified: Boolean(authUser?.emailVerified || profile?.emailVerified),
       accountRole: profile?.role ?? 'reader',
+      isStaff: isStaffClientRole(profile?.role ?? 'reader'),
+      siteContent,
+      refreshSiteContent,
+      withAdminAuth: callWithAuthRetry,
       firebaseConfigured,
       firebaseConfigError,
       backendHealth,
@@ -1099,6 +1127,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isLoadingAccount,
       authUser,
       profile,
+      siteContent,
+      refreshSiteContent,
+      callWithAuthRetry,
       firebaseConfigured,
       firebaseConfigError,
       backendHealth,

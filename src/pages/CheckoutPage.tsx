@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { previewCouponCode, trackStoreAnalytics } from '../lib/adminApi';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { PaperReceipt } from '../components/PaperReceipt';
@@ -75,6 +76,7 @@ export const CheckoutPage: React.FC = () => {
     verifyCheckoutPayment,
     cancelCheckoutOrder,
     reconcileCheckoutOrder,
+    withAdminAuth,
     showToast,
   } = useStore();
 
@@ -82,6 +84,14 @@ export const CheckoutPage: React.FC = () => {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [launchingModal, setLaunchingModal] = useState(false);
   const [submittedOrderId, setSubmittedOrderId] = useState<string | null>(null);
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    discountPaise: number;
+    finalAmountPaise: number;
+  } | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
 
   usePageMeta({
     title: book ? `Checkout · ${book.title} — Chitrayan` : 'Checkout — Chitrayan',
@@ -93,6 +103,9 @@ export const CheckoutPage: React.FC = () => {
   const alreadyOwned = book ? isBookOwned(book.slug) : false;
 
   useEffect(() => {
+    if (book && book.availability === 'available') {
+      trackStoreAnalytics('checkout_start', book.slug);
+    }
     if (book && book.availability === 'available' && isSignedIn && alreadyOwned) {
       showToast('You already own this eBook. Opening your library.');
     }
@@ -176,11 +189,30 @@ export const CheckoutPage: React.FC = () => {
       ? 'Razorpay Test Mode credentials are not configured yet. Payments are disabled and no ownership is granted.'
       : 'Razorpay Test Mode · Server-verified checkout';
 
+  const handleApplyCoupon = async () => {
+    const trimmed = couponInput.trim().toUpperCase();
+    if (!trimmed) return;
+    setCouponError(null);
+    setApplyingCoupon(true);
+    const res = await withAdminAuth((token) => previewCouponCode(token, book.slug, trimmed));
+    setApplyingCoupon(false);
+    if (!res.ok) {
+      setAppliedCoupon(null);
+      setCouponError(res.message);
+      return;
+    }
+    setAppliedCoupon({
+      code: res.evaluation.code,
+      discountPaise: res.evaluation.discountPaise,
+      finalAmountPaise: res.evaluation.finalAmountPaise,
+    });
+  };
+
   const handleStartPayment = async () => {
     setStatusBanner(null);
     setLaunchingModal(true);
 
-    const created = await startCheckoutOrder(book.slug);
+    const created = await startCheckoutOrder(book.slug, appliedCoupon?.code);
     if (!created.ok) {
       setLaunchingModal(false);
       setStatusBanner(created.message);
@@ -275,6 +307,20 @@ export const CheckoutPage: React.FC = () => {
               paymentEnabled={paymentConfigured}
               onStartPayment={handleStartPayment}
               gatewayNotice={gatewayNotice}
+              couponInput={couponInput}
+              onCouponInputChange={(val) => {
+                setCouponInput(val);
+                setCouponError(null);
+              }}
+              onApplyCoupon={handleApplyCoupon}
+              onClearCoupon={() => {
+                setAppliedCoupon(null);
+                setCouponInput('');
+                setCouponError(null);
+              }}
+              appliedCoupon={appliedCoupon}
+              couponError={couponError}
+              applyingCoupon={applyingCoupon}
             />
           </div>
         </section>

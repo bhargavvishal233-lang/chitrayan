@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { SAMUDRA_SAMPLE_PAGES, type StorySpreadPage } from '../data/samplePages';
 import { getFirebaseServices } from '../lib/firebaseClient';
 import { fetchPublicPreviewPages } from '../lib/backendApi';
+import { trackStoreAnalytics } from '../lib/adminApi';
 import { formatInrFromPaise } from '../utils/currency';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
@@ -32,6 +33,7 @@ export const FreePreviewPage: React.FC = () => {
 
   useEffect(() => {
     if (!book || book.availability !== 'available') return;
+    trackStoreAnalytics('preview_start', book.slug);
     const services = getFirebaseServices();
     if (!services) return;
 
@@ -76,6 +78,9 @@ export const FreePreviewPage: React.FC = () => {
   useEffect(() => {
     if (requestedOutOfRange) {
       setOutOfRangeNotice(true);
+    }
+    if (book && book.availability === 'available' && currentPage >= maxSamplePage) {
+      trackStoreAnalytics('preview_complete', book.slug);
     }
     if (book && book.availability === 'available' && Number(searchParams.get('page')) !== currentPage) {
       setSearchParams({ page: String(currentPage) }, { replace: true });

@@ -6,6 +6,9 @@
   "functions": {
     "api/reader/asset.ts": {
       "includeFiles": "server-assets/**"
+    },
+    "api/admin.ts": {
+      "includeFiles": "{server-assets,public/art}/**"
     }
   },
   "rewrites": [
@@ -16,6 +19,10 @@
     {
       "source": "/api/checkout/:action",
       "destination": "/api/checkout?action=:action"
+    },
+    {
+      "source": "/api/store/:action",
+      "destination": "/api/store?action=:action"
     },
     {
       "source": "/((?!api/|src/|node_modules/|@|__vite|assets/|images/|.*\\..*).*)",

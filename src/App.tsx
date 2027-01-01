@@ -14,7 +14,6 @@ import { OrderStatusPage } from './pages/OrderStatusPage';
 import { MyBooksPage } from './pages/MyBooksPage';
 import { ReaderPage } from './pages/ReaderPage';
 import { OrdersPage } from './pages/OrdersPage';
-import { AdminPage } from './pages/AdminPage';
 import {
   ContactPage,
   HelpPage,
@@ -23,6 +22,8 @@ import {
   TermsPage,
 } from './pages/PolicySupportPages';
 import { NotFoundPage } from './pages/NotFoundPage';
+
+const AdminRoutes = React.lazy(() => import('./components/admin/AdminRoutes'));
 
 const ScrollManager: React.FC = () => {
   const { pathname, hash } = useLocation();
@@ -44,7 +45,9 @@ const ScrollManager: React.FC = () => {
 export const AppRoutes: React.FC = () => {
   const { pathname } = useLocation();
   const hideBottomNav =
-    pathname.startsWith('/read/') || pathname.startsWith('/checkout/');
+    pathname.startsWith('/read/') ||
+    pathname.startsWith('/checkout/') ||
+    pathname.startsWith('/admin');
 
   return (
     <>
@@ -68,7 +71,27 @@ export const AppRoutes: React.FC = () => {
         <Route path="/orders/:id" element={<OrderStatusPage />} />
         <Route path="/my-books" element={<MyBooksPage />} />
         <Route path="/read/:slug" element={<ReaderPage />} />
-        <Route path="/admin" element={<AdminPage />} />
+        <Route
+          path="/admin/*"
+          element={
+            <React.Suspense
+              fallback={
+                <div
+                  className="container-sketch"
+                  style={{
+                    padding: '48px 16px',
+                    fontFamily: 'Lora, Georgia, serif',
+                    color: '#321B10',
+                  }}
+                >
+                  Opening Chitrayan studio…
+                </div>
+              }
+            >
+              <AdminRoutes />
+            </React.Suspense>
+          }
+        />
         <Route path="/help" element={<HelpPage />} />
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/privacy" element={<PrivacyPage />} />

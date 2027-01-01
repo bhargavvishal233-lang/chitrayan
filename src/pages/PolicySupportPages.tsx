@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { STORE_CONFIG } from '../config/appConfig';
+import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { PaperSurface } from '../components/PaperSurface';
 import { Accordion } from '../components/Accordion';
@@ -11,12 +12,13 @@ import { usePageMeta } from '../utils/usePageMeta';
 import './PolicySupportPages.css';
 
 export const HelpPage: React.FC = () => {
+  const { siteContent } = useStore();
   usePageMeta({
     title: 'Help — Chitrayan · चित्रायन',
     description: 'Frequently asked questions about Chitrayan previews, orders, and reading.',
   });
 
-  const faqs = [
+  const defaultFaqs: Array<{ id: string; title: string; content: React.ReactNode }> = [
     {
       id: 'preview',
       title: 'How do free previews work?',
@@ -60,6 +62,21 @@ export const HelpPage: React.FC = () => {
     },
   ];
 
+  const faqs =
+    siteContent.faqs.length > 0
+      ? siteContent.faqs.map((item) => {
+          const richDefault = defaultFaqs.find((d) => d.id === item.id);
+          return {
+            id: item.id,
+            title: item.question,
+            content:
+              richDefault && item.answer.trim().length === 0
+                ? richDefault.content
+                : <p>{item.answer}</p>,
+          };
+        })
+      : defaultFaqs;
+
   return (
     <div className="policy-page">
       <SiteHeader />
@@ -90,7 +107,9 @@ export const HelpPage: React.FC = () => {
 
 export const ContactPage: React.FC = () => {
   const [searchParams] = useSearchParams();
+  const { siteContent } = useStore();
   const orderId = searchParams.get('orderId') ?? '';
+  const supportEmail = siteContent.supportEmail?.trim() || STORE_CONFIG.supportEmail;
 
   usePageMeta({
     title: 'Contact support — Chitrayan · चित्रायन',
@@ -118,8 +137,8 @@ export const ContactPage: React.FC = () => {
 
           <p>
             Configured support email:{' '}
-            <a href={`mailto:${STORE_CONFIG.supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}>
-              {STORE_CONFIG.supportEmail}
+            <a href={`mailto:${supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}>
+              {supportEmail}
             </a>
           </p>
 
@@ -134,9 +153,20 @@ export const ContactPage: React.FC = () => {
             reference ID. Never send payment card numbers, CVV, UPI PINs, or OTPs.
           </p>
 
+          {siteContent.aboutBody?.trim() && (
+            <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid rgba(50,27,16,0.12)' }}>
+              <h2 style={{ fontSize: '1.1rem', margin: '0 0 6px' }}>
+                {siteContent.aboutHeading || 'About Chitrayan'}
+              </h2>
+              <p className="policy-card__muted" style={{ margin: 0 }}>
+                {siteContent.aboutBody}
+              </p>
+            </div>
+          )}
+
           <div className="policy-card__actions">
             <a
-              href={`mailto:${STORE_CONFIG.supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}
+              href={`mailto:${supportEmail}?subject=${mailtoSubject}&body=${mailtoBody}`}
               className="ink-btn ink-btn--primary ink-btn--md"
             >
               Compose support email

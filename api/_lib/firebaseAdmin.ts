@@ -9,7 +9,33 @@ import {
 import { getAuth, type Auth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
-export type AppRole = 'reader' | 'admin';
+export type AppRole = 'reader' | 'content_editor' | 'admin' | 'owner';
+export type AdminRequiredTier = 'staff' | 'admin' | 'owner';
+
+export function parseAppRole(raw: unknown): AppRole {
+  if (raw === 'owner' || raw === 'admin' || raw === 'content_editor') {
+    return raw;
+  }
+  return 'reader';
+}
+
+export function isStaffRole(role: AppRole): boolean {
+  return role === 'owner' || role === 'admin' || role === 'content_editor';
+}
+
+export function isFullAdminRole(role: AppRole): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+export function isOwnerRole(role: AppRole): boolean {
+  return role === 'owner';
+}
+
+export function roleMeetsTier(role: AppRole, tier: AdminRequiredTier): boolean {
+  if (tier === 'owner') return isOwnerRole(role);
+  if (tier === 'admin') return isFullAdminRole(role);
+  return isStaffRole(role);
+}
 
 export interface AuthenticatedContext {
   uid: string;
@@ -179,7 +205,7 @@ export async function requireAuthUser(
     };
   }
 
-  const role: AppRole = userData?.role === 'admin' ? 'admin' : 'reader';
+  const role: AppRole = parseAppRole(userData?.role);
   const email = typeof decoded.email === 'string' ? decoded.email : null;
   const displayName =
     (typeof userData?.displayName === 'string' && userData.displayName.trim()) ||
@@ -201,12 +227,13 @@ export async function requireAuthUser(
 export async function requireAdminUser(
   request: Request,
   admin: { auth: Auth; db: Firestore },
+  requiredTier: AdminRequiredTier = 'admin',
 ): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
   const authRes = await requireAuthUser(request, admin);
   if ('response' in authRes) return authRes;
 
   const { ctx } = authRes;
-  if (ctx.role !== 'admin') {
+  if (!isStaffRole(ctx.role)) {
     console.error('[api/admin] unauthorized non-admin request blocked', {
       uid: ctx.uid,
       role: ctx.role,
@@ -226,6 +253,22 @@ export async function requireAdminUser(
           ok: false,
           code: 'EMAIL_VERIFICATION_REQUIRED',
           message: 'Verify your administrator email before accessing admin controls.',
+        },
+        403,
+      ),
+    };
+  }
+
+  if (!roleMeetsTier(ctx.role, requiredTier)) {
+    return {
+      response: jsonNoStore<ErrorPayload>(
+        {
+          ok: false,
+          code: requiredTier === 'owner' ? 'OWNER_ROLE_REQUIRED' : 'INSUFFICIENT_ADMIN_ROLE',
+          message:
+            requiredTier === 'owner'
+              ? 'Only the verified Store Owner may perform this operation.'
+              : 'Your editorial role does not permit access to this administrative resource.',
         },
         403,
       ),
@@ -425,6 +468,34 @@ export async function readJsonBody(
   }
 }
 
+export function sanitizePlainText(raw: unknown, maxLen = 4000): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/<[^>]*>?/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function sanitizeSafeUrl(raw: unknown, allowRelativeArt = true): string | null {
+  if (typeof raw !== 'string') return null;
+  const val = raw.trim().slice(0, 1024);
+  if (!val) return null;
+  if (allowRelativeArt && /^\/art\/[a-zA-Z0-9._/-]+$/.test(val) && !val.includes('..')) {
+    return val;
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,78}[a-z0-9]$/;
 export const ID_PATTERN = /^[a-zA-Z0-9_-]{3,128}$/;
-export const ASSET_FILE_PATTERN = /^[a-z0-9][a-z0-9._-]{1,80}\.(webp|png|jpg|jpeg|pdf)$/i;
+export const COUPON_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{1,30}[A-Z0-9]$/;
+export const ASSET_FILE_PATTERN = /^[a-z0-9][a-z0-9._-]{1,80}\.(webp|png|jpg|jpeg|pdf|mp3|ogg|m4a)$/i;

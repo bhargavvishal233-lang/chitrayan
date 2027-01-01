@@ -15,7 +15,7 @@ service cloud.firestore {
     //   - displayName: string (required, 1..120 chars)
     //   - photoURL: string | null (optional, null or http(s) URL <= 2048 chars or '')
     //   - emailVerified: bool (required)
-    //   - role: string (required, immutable for clients, 'reader' on create, enum ['reader', 'admin'])
+    //   - role: string (required, immutable for clients, 'reader' on create, enum ['reader', 'content_editor', 'admin', 'owner'])
     //   - disabled: bool (required, immutable for clients, false on create)
     //   - createdAt: string (required, immutable ISO-8601 string, 1..64 chars)
     //   - updatedAt: string (required ISO-8601 string, 1..64 chars)
@@ -58,14 +58,32 @@ service cloud.firestore {
     //   - createdAt: string (required ISO-8601 string, 1..64 chars)
     //
     // Collection: books
-    // Document ID: {bookId} (Admin SDK write-only; public read when published == true)
+    // Document ID: {bookId} (Admin SDK write-only; public read when published == true; staff read all)
     // Fields: published (bool), samplePageCount (int), totalPages (int), pricePaise (int|null), etc.
     //
     // Subcollection: books/{bookId}/previewPages
-    // Document ID: {pageId} (Admin SDK write-only; public read when parent published == true & pageNumber <= samplePageCount)
+    // Document ID: {pageId} (Admin SDK write-only; public read when parent published == true & pageNumber <= samplePageCount; staff read all)
+    //
+    // Subcollection: books/{bookId}/versions
+    // Document ID: {versionId} (Admin SDK write-only; staff read only)
+    //
+    // Subcollection: books/{bookId}/chapters
+    // Document ID: {chapterId} (Admin SDK write-only; staff read only)
     //
     // Collection / Subcollection: protectedBooks/{bookId}/pages/{pageId}
     // Client access strictly denied (server Admin SDK only).
+    //
+    // Collection: bookDrafts (Admin SDK write-only; staff read only)
+    // Subcollection: bookDrafts/{bookId}/storyPages/{pageId} (Admin SDK write-only; staff read only)
+    //
+    // Collection: mediaAssets (Admin SDK write-only; staff read only)
+    // Collection: coupons (Admin SDK only; no client read or write)
+    // Collection: couponRedemptions (Admin SDK only; no client read or write)
+    // Collection: reviews (Admin SDK write-only; public read when status == 'approved'; staff read all)
+    // Collection: siteContent (Admin SDK write-only; 'global' public get, 'draft' staff get, 'settings' admin get, admin list)
+    // Collection: siteContentHistory (Admin SDK write-only; staff read only)
+    // Collection: analyticsEvents (Admin SDK write-only; staff read only)
+    // Collection: analyticsDaily (Admin SDK write-only; staff read only)
     //
     // Collection: orders (Admin SDK write-only; readable by owner uid or admin)
     // Collection: paymentEvents (Admin SDK write-only; readable by admin only)
@@ -142,11 +160,26 @@ service cloud.firestore {
         id.matches('^[a-zA-Z0-9_-]{1,128}$');
     }
 
+    function isStaffUserData(data) {
+      return data is map &&
+        'role' in data &&
+        data.role in ['owner', 'admin', 'content_editor'] &&
+        (!('disabled' in data) || data.disabled != true);
+    }
+
     function isAdminUserData(data) {
       return data is map &&
         'role' in data &&
-        data.role == 'admin' &&
+        data.role in ['owner', 'admin'] &&
         (!('disabled' in data) || data.disabled != true);
+    }
+
+    function isStaff() {
+      return isAuthenticated() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        isStaffUserData(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
     }
 
     function isAdmin() {
@@ -232,7 +265,7 @@ service cloud.firestore {
         data.displayName.size() <= 120 &&
         isValidUserPhotoField(data) &&
         data.emailVerified is bool &&
-        data.role in ['reader', 'admin'] &&
+        data.role in ['reader', 'content_editor', 'admin', 'owner'] &&
         data.disabled is bool &&
         isValidIsoTimestampString(data.createdAt) &&
         isValidIsoTimestampString(data.updatedAt) &&
@@ -376,22 +409,23 @@ service cloud.firestore {
       }
     }
 
-    // Public storefront catalogue (published books only; Admin SDK writes only)
+    // Public storefront catalogue (published books only for public; staff read all; Admin SDK writes only)
     match /books/{bookId} {
-      allow read: if isAdmin() || resource.data.published == true;
+      allow read: if isStaff() || (resource != null && resource.data.published == true);
       allow write: if false;
 
-      // Public sample preview spreads (bounded strictly by parent samplePageCount)
+      // Public sample preview spreads (bounded strictly by parent samplePageCount; staff read all)
       match /previewPages/{pageId} {
-        allow get: if isAdmin() || (
+        allow get: if isStaff() || (
           exists(/databases/$(database)/documents/books/$(bookId)) &&
           get(/databases/$(database)/documents/books/$(bookId)).data.published == true &&
           get(/databases/$(database)/documents/books/$(bookId)).data.samplePageCount is int &&
+          resource != null &&
           resource.data.pageNumber is int &&
           resource.data.pageNumber >= 1 &&
           resource.data.pageNumber <= get(/databases/$(database)/documents/books/$(bookId)).data.samplePageCount
         );
-        allow list: if isAdmin() || (
+        allow list: if isStaff() || (
           exists(/databases/$(database)/documents/books/$(bookId)) &&
           get(/databases/$(database)/documents/books/$(bookId)).data.published == true &&
           get(/databases/$(database)/documents/books/$(bookId)).data.samplePageCount is int &&
@@ -401,6 +435,18 @@ service cloud.firestore {
           request.query.limit >= 1 &&
           request.query.limit <= get(/databases/$(database)/documents/books/$(bookId)).data.samplePageCount
         );
+        allow write: if false;
+      }
+
+      // Book version snapshots (staff read only; Admin SDK writes only)
+      match /versions/{versionId} {
+        allow read: if isStaff();
+        allow write: if false;
+      }
+
+      // Book chapter metadata (staff read only; Admin SDK writes only)
+      match /chapters/{chapterId} {
+        allow read: if isStaff();
         allow write: if false;
       }
     }
@@ -436,6 +482,62 @@ service cloud.firestore {
     // Server-side transactional rate limit buckets (never client-accessible)
     match /rateLimits/{key} {
       allow read, write: if false;
+    }
+
+    // Story studio drafts (staff read only; Admin SDK writes only)
+    match /bookDrafts/{bookId} {
+      allow read: if isStaff();
+      allow write: if false;
+
+      match /storyPages/{pageId} {
+        allow read: if isStaff();
+        allow write: if false;
+      }
+    }
+
+    // Media asset registry & metadata (staff read only; Admin SDK writes only)
+    match /mediaAssets/{assetId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    // Discount coupons & redemptions (strictly server Admin SDK only)
+    match /coupons/{code} {
+      allow read, write: if false;
+    }
+
+    match /couponRedemptions/{redemptionId} {
+      allow read, write: if false;
+    }
+
+    // Reader book reviews (approved reviews public; all statuses readable by staff; Admin SDK writes only)
+    match /reviews/{reviewId} {
+      allow read: if isStaff() || (resource != null && resource.data.status == 'approved');
+      allow write: if false;
+    }
+
+    // Storefront CMS & global configuration (Admin SDK writes only)
+    match /siteContent/{docId} {
+      allow get: if (docId == 'global') || (docId == 'draft' && isStaff()) || (docId == 'settings' && isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Storefront CMS publish snapshots (staff read only; Admin SDK writes only)
+    match /siteContentHistory/{snapId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    // Storefront analytics ledger & daily aggregates (staff read only; Admin SDK writes only)
+    match /analyticsEvents/{eventId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    match /analyticsDaily/{dayKey} {
+      allow read: if isStaff();
+      allow write: if false;
     }
 
     // Default deny fallback for any unmatched collection or subcollection

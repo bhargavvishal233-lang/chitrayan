@@ -5,7 +5,9 @@ import {
   getFirebaseAdmin,
   hasFirebaseServerConfig,
   ID_PATTERN,
+  isStaffRole,
   jsonNoStore,
+  parseAppRole,
   SLUG_PATTERN,
   verifyProtectedAssetSignature,
 } from '../_lib/firebaseAdmin.js';
@@ -76,9 +78,9 @@ export async function GET(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'ACCOUNT_DISABLED', message: 'Account disabled.' }, 403);
   }
 
-  const isAdmin = userData?.role === 'admin';
+  const staffAccess = isStaffRole(parseAppRole(userData?.role));
   const entData = entSnap.data();
-  const entitled = isAdmin || Boolean(entSnap.exists && entData?.status === 'active' && !entData?.revokedAt);
+  const entitled = staffAccess || Boolean(entSnap.exists && entData?.status === 'active' && !entData?.revokedAt);
 
   if (!entitled) {
     return jsonNoStore({ ok: false, code: 'ENTITLEMENT_REQUIRED', message: 'Purchase required.' }, 403);

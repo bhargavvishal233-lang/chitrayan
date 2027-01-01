@@ -7,6 +7,7 @@ import { sanitizeReturnTo } from '../lib/authRedirect';
 const UID_A = 'fb-uid-aarav-111';
 const UID_B = 'fb-uid-meera-222';
 const UID_ADMIN = 'fb-uid-admin-999';
+const UID_EDITOR = 'fb-uid-editor-555';
 
 function makeFirebaseUser(uid: string, email: string, displayName: string, emailVerified = true): User {
   return {
@@ -39,6 +40,7 @@ function makeFirebaseUser(uid: string, email: string, displayName: string, email
 const USER_A = makeFirebaseUser(UID_A, 'aarav@example.com', 'Aarav Reader', true);
 const USER_B = makeFirebaseUser(UID_B, 'meera@example.com', 'Meera Reader', true);
 const ADMIN_USER = makeFirebaseUser(UID_ADMIN, 'admin@chitrayan.example', 'Chitrayan Admin', true);
+const EDITOR_USER = makeFirebaseUser(UID_EDITOR, 'editor@chitrayan.example', 'Chitrayan Editor', true);
 
 const SAMPLE_PAGES_TEST = [
   {
@@ -191,6 +193,14 @@ function resetHarness(opts?: { firebaseEnabled?: boolean; razorpayEnabled?: bool
     displayName: 'Chitrayan Admin',
     emailVerified: true,
     role: 'admin',
+    disabled: false,
+  });
+  harness.docs.set(`users/${UID_EDITOR}`, {
+    uid: UID_EDITOR,
+    email: 'editor@chitrayan.example',
+    displayName: 'Chitrayan Editor',
+    emailVerified: true,
+    role: 'content_editor',
     disabled: false,
   });
 }
@@ -454,7 +464,8 @@ function setupFetchMock() {
 
       if (url.startsWith('/api/admin/overview')) {
         if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
-        if (harness.docs.get(`users/${uid}`)?.role !== 'admin') {
+        const role = String(harness.docs.get(`users/${uid}`)?.role || 'reader');
+        if (!['owner', 'admin', 'content_editor'].includes(role)) {
           return jsonRes({ ok: false, code: 'FORBIDDEN', message: 'Admin privileges required.' }, 403);
         }
         const books = Array.from(harness.docs.entries())
@@ -468,8 +479,11 @@ function setupFetchMock() {
           .map(([, v]) => v);
         return jsonRes({
           ok: true,
+          viewerRole: role,
           stats: {
             booksCount: books.length,
+            publishedBooksCount: books.filter((b) => b.published !== false).length,
+            draftBooksCount: books.filter((b) => b.published === false).length,
             usersCount: users.length,
             ordersCount: orders.length,
             paidOrdersCount: orders.filter((o) => o.status === 'paid').length,
@@ -484,7 +498,30 @@ function setupFetchMock() {
             netRevenuePaise: orders
               .filter((o) => o.status === 'paid')
               .reduce((acc, o) => acc + Number(o.amountPaise || 0), 0),
+            todayRevenuePaise: 0,
+            monthlyRevenuePaise: 0,
+            activeReadersCount: 1,
+            totalWishlistsCount: 0,
+            readingCompletionRatePercent: 50,
             totalBookmarksSaved: 1,
+          },
+          charts: {
+            dailySales: [{ day: '2027-01-01', salesCount: 1, revenuePaise: 4900 }],
+            weeklySales: [{ week: '2027-W01', salesCount: 1, revenuePaise: 4900 }],
+            monthlyRevenue: [{ month: '2027-01', salesCount: 1, revenuePaise: 4900 }],
+            readerGrowth: [{ day: '2027-01-01', count: 2 }],
+            bestSellingBooks: [
+              { bookId: 'samudra-ke-us-paar', title: 'Samudra Ke Us Paar', ordersCount: 1, revenuePaise: 4900 },
+            ],
+            funnel: {
+              bookViews: 10,
+              previewStarts: 6,
+              previewCompletes: 4,
+              wishlistAdds: 2,
+              checkoutStarts: 2,
+              successfulPurchases: 1,
+              completedReaders: 1,
+            },
           },
           books,
           chaptersByBook: {
@@ -501,8 +538,8 @@ function setupFetchMock() {
               })),
             },
           },
-          users,
-          orders,
+          users: role === 'content_editor' ? [] : users,
+          orders: role === 'content_editor' ? [] : orders,
           readingAnalytics: [
             { bookId: 'samudra-ke-us-paar', activeReaders: 1, averagePage: 7, completedCount: 0, bookmarkCount: 1 },
           ],
@@ -512,8 +549,15 @@ function setupFetchMock() {
       }
 
       if (url.startsWith('/api/admin/books')) {
-        if (!uid || harness.docs.get(`users/${uid}`)?.role !== 'admin') {
+        const role = uid ? String(harness.docs.get(`users/${uid}`)?.role || 'reader') : 'anon';
+        if (!['owner', 'admin', 'content_editor'].includes(role)) {
           return jsonRes({ ok: false, code: 'FORBIDDEN', message: 'Forbidden' }, 403);
+        }
+        if ((init?.method || 'GET').toUpperCase() === 'GET') {
+          const books = Array.from(harness.docs.entries())
+            .filter(([k]) => k.startsWith('books/') && k.split('/').length === 2)
+            .map(([, v]) => v);
+          return jsonRes({ ok: true, books });
         }
         const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
         if (body.slug) {
@@ -521,6 +565,28 @@ function setupFetchMock() {
           harness.docs.set(`books/${String(body.slug)}`, { ...existing, ...body });
         }
         return jsonRes({ ok: true, book: body });
+      }
+
+      if (url.startsWith('/api/store/site-content')) {
+        return jsonRes({ ok: true, content: {} });
+      }
+      if (url.startsWith('/api/store/reviews')) {
+        return jsonRes({ ok: true, reviews: [], averageRating: null, totalReviews: 0 });
+      }
+      if (url.startsWith('/api/store/analytics')) {
+        return jsonRes({ ok: true });
+      }
+      if (url.startsWith('/api/store/coupon-preview')) {
+        return jsonRes({
+          ok: true,
+          evaluation: {
+            valid: true,
+            code: 'FESTIVE20',
+            originalAmountPaise: 4900,
+            discountPaise: 980,
+            finalAmountPaise: 3920,
+          },
+        });
       }
 
       return jsonRes({ ok: false, code: 'NOT_FOUND', message: 'Not found' }, 404);
@@ -711,17 +777,38 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     harness.currentUser = ADMIN_USER;
     const adminView = renderAt('/admin');
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /Store Operations/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Store Operations Overview/i })).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('tab', { name: 'Books & Pricing' }));
+    fireEvent.click(screen.getByRole('button', { name: /Open admin sidebar menu/i }));
+    fireEvent.click(await screen.findByRole('link', { name: /Books Catalogue/i }));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Save book & pricing/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Books Catalogue & Editions/i })).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('tab', { name: 'Reading Analytics' }));
+    fireEvent.click(screen.getByRole('button', { name: /Open admin sidebar menu/i }));
+    fireEvent.click(await screen.findByRole('link', { name: /Analytics/i }));
     await waitFor(() => {
-      expect(screen.getByText('Total Saved Bookmarks')).toBeInTheDocument();
+      expect(screen.getByText(/Conversion Funnel/i)).toBeInTheDocument();
     });
     adminView.unmount();
+
+    // Content Editor restricted from Customers & Roles route
+    harness.currentUser = EDITOR_USER;
+    const editorDenied = renderAt('/admin/users');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /Role restriction: admin access required/i })).toBeInTheDocument();
+    });
+    editorDenied.unmount();
+
+    // Checkout coupon preview updates payable receipt amount
+    harness.currentUser = USER_A;
+    const couponView = renderAt('/checkout/samudra-ke-us-paar');
+    const cpnInput = await screen.findByLabelText('Coupon code');
+    fireEvent.change(cpnInput, { target: { value: 'FESTIVE20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Pay securely ₹39/i })).toBeInTheDocument();
+    });
+    couponView.unmount();
 
     // Account deletion dialog flow
     harness.currentUser = USER_B;

@@ -3,6 +3,7 @@ import {
   getFirebaseAdmin,
   hasFirebaseServerConfig,
   jsonNoStore,
+  parseAppRole,
   requireAuthUser,
 } from '../_lib/firebaseAdmin.js';
 
@@ -39,7 +40,7 @@ export async function POST(request: Request): Promise<Response> {
   await admin.db.runTransaction(async (tx) => {
     const snap = await tx.get(userRef);
     const existing = snap.data();
-    role = existing?.role === 'admin' ? 'admin' : 'reader';
+    role = parseAppRole(existing?.role);
     const baseProfile = {
       uid: ctx.uid,
       email: ctx.email ?? '',

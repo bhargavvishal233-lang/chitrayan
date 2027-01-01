@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { formatInrFromPaise } from '../utils/currency';
+import {
+  fetchBookReviews,
+  submitBookReview,
+  trackStoreAnalytics,
+} from '../lib/adminApi';
 import { useStore } from '../state/storeContext';
 import { SiteHeader } from '../components/SiteHeader';
 import { BookCover } from '../components/BookCover';
@@ -17,9 +22,56 @@ import './BookDetailPage.css';
 
 export const BookDetailPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
-  const { getBookBySlug, isBookOwned, getReadingProgress } = useStore();
+  const {
+    getBookBySlug,
+    isBookOwned,
+    getReadingProgress,
+    isSignedIn,
+    withAdminAuth,
+    showToast,
+  } = useStore();
   const book = getBookBySlug(slug);
   const [selectedGalleryIdx, setSelectedGalleryIdx] = useState<number | null>(null);
+  const [reviews, setReviews] = useState<Array<Record<string, unknown>>>([]);
+  const [averageRating, setAverageRating] = useState<number | null>(null);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+
+  useEffect(() => {
+    if (!book) return;
+    trackStoreAnalytics('book_view', book.slug);
+    let active = true;
+    fetchBookReviews(book.slug).then((res) => {
+      if (active && res.ok) {
+        setReviews(res.reviews);
+        setAverageRating(res.averageRating);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [book?.slug]);
+
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!book || !reviewComment.trim()) return;
+    setSubmittingReview(true);
+    const res = await withAdminAuth((token) =>
+      submitBookReview(token, {
+        bookSlug: book.slug,
+        rating: reviewRating,
+        comment: reviewComment.trim(),
+      }),
+    );
+    setSubmittingReview(false);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    setReviewComment('');
+    showToast('Reflection submitted for review.');
+  };
 
   usePageMeta({
     title: book
@@ -254,6 +306,67 @@ export const BookDetailPage: React.FC = () => {
             />
           </div>
         </section>
+
+        {(reviews.length > 0 || isSignedIn) && (
+          <section
+            className="container-sketch book-detail__reviews"
+            aria-labelledby="reader-reflections-heading"
+          >
+            <div className="book-detail__reviews-head">
+              <h2 id="reader-reflections-heading">Reader reflections</h2>
+              {averageRating !== null && (
+                <span className="book-detail__reviews-avg">
+                  {averageRating.toFixed(1)} / 5 · {reviews.length}{' '}
+                  {reviews.length === 1 ? 'note' : 'notes'}
+                </span>
+              )}
+            </div>
+
+            {reviews.length > 0 && (
+              <div className="book-detail__reviews-grid">
+                {reviews.slice(0, 6).map((rev) => (
+                  <article key={String(rev.id)} className="book-detail__review-card">
+                    <div className="book-detail__review-top">
+                      <strong>{String(rev.userName ?? 'Reader')}</strong>
+                      <span>{'★'.repeat(Math.max(1, Math.min(5, Number(rev.rating ?? 5))))}</span>
+                    </div>
+                    <p>{String(rev.comment ?? '')}</p>
+                  </article>
+                ))}
+              </div>
+            )}
+
+            {isSignedIn && (
+              <form className="book-detail__review-form" onSubmit={handleSubmitReview}>
+                <label className="book-detail__review-label">
+                  Share a reflection
+                  <select
+                    value={reviewRating}
+                    onChange={(e) => setReviewRating(Number(e.target.value))}
+                    aria-label="Rating out of 5"
+                  >
+                    {[5, 4, 3, 2, 1].map((n) => (
+                      <option key={n} value={n}>
+                        {n} stars
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <textarea
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  rows={2}
+                  maxLength={800}
+                  placeholder="Write a brief thought on this illustrated edition…"
+                  required
+                />
+                <InkButton type="submit" variant="outline" size="sm" loading={submittingReview}>
+                  Submit note
+                </InkButton>
+              </form>
+            )}
+          </section>
+        )}
 
         <Footer />
       </main>

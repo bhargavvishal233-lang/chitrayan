@@ -9,9 +9,15 @@ import './StoryHero.css';
 
 interface StoryHeroProps {
   book: BookItem;
+  eyebrowOverride?: string | null;
+  subtitleOverride?: string | null;
 }
 
-export const StoryHero: React.FC<StoryHeroProps> = ({ book }) => {
+export const StoryHero: React.FC<StoryHeroProps> = ({
+  book,
+  eyebrowOverride,
+  subtitleOverride,
+}) => {
   const { isBookOwned, getReadingProgress } = useStore();
   const owned = isBookOwned(book.slug);
   const progress = getReadingProgress(book.slug);
@@ -54,14 +60,16 @@ export const StoryHero: React.FC<StoryHeroProps> = ({ book }) => {
           />
 
           <div className="story-hero__titles">
-            <p className="edition-kicker">{book.collection} · Illustrated in Hindi</p>
+            <p className="edition-kicker">
+              {eyebrowOverride?.trim() || `${book.collection} · Illustrated in Hindi`}
+            </p>
             <h1 id="hero-story-title" lang="hi" className="story-hero__title hindi-display">
               {book.hindiTitle ?? book.title}
             </h1>
             <div className="story-hero__swash" aria-hidden="true">
               <SaffronSwash variant="wide" />
             </div>
-            <p className="story-hero__subtitle">{book.title}</p>
+            <p className="story-hero__subtitle">{subtitleOverride?.trim() || book.title}</p>
           </div>
 
           <div className="story-hero__actions">

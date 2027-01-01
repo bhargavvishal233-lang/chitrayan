@@ -1,5 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { useStore } from '../state/storeContext';
 import { Logo } from './Logo';
 import { BotanicalCorner } from './SketchIcons';
 import './Footer.css';
@@ -13,6 +14,15 @@ export const Footer: React.FC<FooterProps> = ({
   showHorizon = false,
   horizonVariant = 'landscape',
 }) => {
+  const { siteContent } = useStore();
+  const safeSocials = (
+    [
+      ['Instagram', siteContent.socialLinks?.instagram],
+      ['YouTube', siteContent.socialLinks?.youtube],
+      ['X', siteContent.socialLinks?.x],
+    ] as const
+  ).filter(([, href]) => typeof href === 'string' && /^https?:\/\//i.test(href.trim()));
+
   const horizonSrc =
     horizonVariant === 'river'
       ? '/art/horizon-river-palace.webp'
@@ -46,6 +56,14 @@ export const Footer: React.FC<FooterProps> = ({
           <Link to="/terms">Terms</Link>
           <span aria-hidden="true" className="site-footer__sep" />
           <Link to="/refunds">Refunds</Link>
+          {safeSocials.map(([label, href]) => (
+            <React.Fragment key={label}>
+              <span aria-hidden="true" className="site-footer__sep" />
+              <a href={href.trim()} target="_blank" rel="noreferrer">
+                {label}
+              </a>
+            </React.Fragment>
+          ))}
         </nav>
         <BotanicalCorner className="site-footer__corner site-footer__corner--right" flipX flipY />
       </div>

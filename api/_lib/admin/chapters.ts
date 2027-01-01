@@ -22,7 +22,7 @@ export async function POST(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
 
-  const authRes = await requireAdminUser(request, admin);
+  const authRes = await requireAdminUser(request, admin, 'staff');
   if ('response' in authRes) return authRes.response;
 
   const { uid } = authRes.ctx;

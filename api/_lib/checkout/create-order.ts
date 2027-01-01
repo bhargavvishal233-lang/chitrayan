@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import {
+  applyCouponReservationInTx,
+  evaluateCouponForUser,
+  normalizeCouponRecord,
+} from '../couponsHelper.js';
+import {
   enforceRateLimit,
   getClientIp,
   getFirebaseAdmin,
@@ -121,10 +126,11 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  const rawCoupon = typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase() : '';
   const pricePaise = Number(book.pricePaise);
   const currency = String(book.currency || 'INR');
 
-  // Atomically check entitlement & reuse/lock single pending order per (uid, book).
+  // Atomically check entitlement, validate optional coupon, & reuse/lock single pending order per (uid, book).
   const txResult = await db.runTransaction(async (tx) => {
     const entSnap = await tx.get(
       db.collection('users').doc(uid).collection('entitlements').doc(bookSlug),
@@ -160,7 +166,48 @@ export async function POST(request: Request): Promise<Response> {
       };
     }
 
+    let finalAmountPaise = pricePaise;
+    let discountPaise = 0;
+    let appliedCoupon: string | null = null;
     const newOrderId = crypto.randomUUID();
+
+    if (rawCoupon) {
+      const evalRes = await evaluateCouponForUser({
+        db,
+        tx,
+        rawCode: rawCoupon,
+        uid,
+        bookSlug,
+        pricePaise,
+      });
+      if (!evalRes.valid) {
+        return {
+          kind: 'coupon_invalid' as const,
+          reason: evalRes.reason || 'Coupon is not valid.',
+        };
+      }
+      finalAmountPaise = evalRes.finalAmountPaise;
+      discountPaise = evalRes.discountPaise;
+      appliedCoupon = evalRes.code;
+
+      const cSnap = await tx.get(db.collection('coupons').doc(evalRes.code));
+      const uRedeemSnap = await tx.get(
+        db.collection('couponRedemptions').doc(`${evalRes.code}__user__${uid}`),
+      );
+      const normCoupon = normalizeCouponRecord(evalRes.code, (cSnap.data() ?? {}) as Record<string, unknown>);
+      applyCouponReservationInTx({
+        db,
+        tx,
+        code: evalRes.code,
+        uid,
+        orderId: newOrderId,
+        bookSlug,
+        discountPaise,
+        existingCouponUsedCount: normCoupon.usedCount,
+        existingUserRedeemCount: Number(uRedeemSnap.data()?.count || 0),
+      });
+    }
+
     const receipt = `ch_${crypto.randomBytes(12).toString('hex')}`;
     const nowIso = new Date().toISOString();
     const orderPayload = {
@@ -169,7 +216,10 @@ export async function POST(request: Request): Promise<Response> {
       bookId: bookSlug,
       bookSlug,
       bookTitle: String(book.title),
-      amountPaise: pricePaise,
+      originalAmountPaise: pricePaise,
+      discountPaise,
+      couponCode: appliedCoupon,
+      amountPaise: finalAmountPaise,
       currency,
       status: 'pending',
       provider: 'razorpay',
@@ -195,6 +245,13 @@ export async function POST(request: Request): Promise<Response> {
     return jsonNoStore(
       { ok: false, code: 'ALREADY_OWNED', message: 'You already own this edition in My Books.' },
       409,
+    );
+  }
+
+  if (txResult.kind === 'coupon_invalid') {
+    return jsonNoStore(
+      { ok: false, code: 'INVALID_COUPON', message: txResult.reason },
+      400,
     );
   }
 
@@ -224,10 +281,11 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const receipt = String(txResult.data.receipt);
+  const chargeAmountPaise = Number(txResult.data.amountPaise ?? pricePaise);
 
   try {
     const rzpOrder = await razorpay.orders.create({
-      amount: pricePaise,
+      amount: chargeAmountPaise,
       currency,
       receipt,
       notes: {
@@ -254,7 +312,10 @@ export async function POST(request: Request): Promise<Response> {
           providerOrderId: rzpOrder.id,
           bookSlug,
           bookTitle: String(book.title),
-          amountPaise: pricePaise,
+          amountPaise: chargeAmountPaise,
+          originalAmountPaise: pricePaise,
+          discountPaise: Number(txResult.data.discountPaise || 0),
+          couponCode: txResult.data.couponCode ?? null,
           currency,
           status: 'pending',
           receipt,

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { trackStoreAnalytics } from '../lib/adminApi';
 import { useStore } from '../state/storeContext';
 import { IconBookmark, IconHeart } from './SketchIcons';
 import './WishlistToggle.css';
@@ -39,6 +40,9 @@ export const WishlistToggle: React.FC<WishlistToggleProps> = ({
     }
 
     setFlicking(true);
+    if (!saved) {
+      trackStoreAnalytics('wishlist_add', slug);
+    }
     void toggleWishlist(slug);
     window.setTimeout(() => setFlicking(false), 320);
   };

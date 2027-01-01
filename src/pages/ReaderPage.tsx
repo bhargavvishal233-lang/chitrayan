@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { ReaderPageItem } from '../lib/backendApi';
+import { trackStoreAnalytics } from '../lib/adminApi';
 import { useStore } from '../state/storeContext';
 import { formatInrFromPaise } from '../utils/currency';
 import { PageControls } from '../components/PageControls';
@@ -135,6 +136,12 @@ export const ReaderPage: React.FC = () => {
       return;
     }
     void setLastReadPage(book.slug, currentPage);
+    if (currentPage > 1) {
+      trackStoreAnalytics('reading_progress', book.slug);
+    }
+    if (currentPage >= totalPages) {
+      trackStoreAnalytics('book_complete', book.slug);
+    }
     if (Number(searchParams.get('page')) !== currentPage) {
       setSearchParams({ page: String(currentPage) }, { replace: true });
     }

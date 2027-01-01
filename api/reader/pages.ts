@@ -4,6 +4,7 @@ import {
   enforceRateLimit,
   getFirebaseAdmin,
   hasFirebaseServerConfig,
+  isStaffRole,
   jsonNoStore,
   requireAuthUser,
   signProtectedAssetUrl,
@@ -69,8 +70,8 @@ export async function GET(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BOOK_NOT_FOUND', message: 'Book not found.' }, 404);
   }
 
-  // Server enforces active entitlement bound strictly to caller UID (or admin role).
-  let hasAccess = role === 'admin';
+  // Server enforces active entitlement bound strictly to caller UID (or staff role).
+  let hasAccess = isStaffRole(role);
   if (!hasAccess) {
     const entSnap = await db
       .collection('users')

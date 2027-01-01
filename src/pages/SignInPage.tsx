@@ -24,6 +24,7 @@ export const SignInPage: React.FC = () => {
     readerAvatarUrl,
     emailVerified,
     accountRole,
+    isStaff,
     firebaseConfigured,
     firebaseConfigError,
     signInWithGoogle,
@@ -418,7 +419,13 @@ export const SignInPage: React.FC = () => {
         {readerEmail && <span>{readerEmail}</span>}
       </div>
       <span className="google-account-card__badge">
-        {accountRole === 'admin' ? 'Admin' : 'Reader'}
+        {accountRole === 'owner'
+          ? 'Owner'
+          : accountRole === 'admin'
+            ? 'Admin'
+            : accountRole === 'content_editor'
+              ? 'Editor'
+              : 'Reader'}
       </span>
     </div>
   ) : null;
@@ -541,7 +548,7 @@ export const SignInPage: React.FC = () => {
                 )}
 
                 <div className="auth-form__row">
-                  {accountRole === 'admin' ? (
+                  {isStaff ? (
                     <Link to="/admin" className="auth-text-link">
                       Open Admin Dashboard
                     </Link>

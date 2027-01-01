@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const USER_A_UID = 'firebase-uid-user-a-111';
 const USER_B_UID = 'firebase-uid-user-b-222';
 const ADMIN_UID = 'firebase-uid-admin-999';
+const OWNER_UID = 'firebase-uid-owner-000';
+const EDITOR_UID = 'firebase-uid-editor-555';
 
 interface MockDocNode {
   data: Record<string, unknown>;
@@ -47,6 +49,18 @@ function resetFirebaseMockState() {
     emailVerified: false,
     name: 'Unverified',
   });
+  authUsers.set('token-owner', {
+    uid: OWNER_UID,
+    email: 'owner@chitrayan.example',
+    emailVerified: true,
+    name: 'Founder Owner',
+  });
+  authUsers.set('token-editor', {
+    uid: EDITOR_UID,
+    email: 'editor@chitrayan.example',
+    emailVerified: true,
+    name: 'Content Editor',
+  });
 
   storeMap.set(`users/${USER_A_UID}`, {
     data: { uid: USER_A_UID, email: 'aarav@example.com', displayName: 'Aarav', role: 'reader', disabled: false },
@@ -59,6 +73,12 @@ function resetFirebaseMockState() {
   });
   storeMap.set(`users/admin-unverified-uid`, {
     data: { uid: 'admin-unverified-uid', email: 'unverified@chitrayan.example', displayName: 'Unverified', role: 'admin', disabled: false, emailVerified: false },
+  });
+  storeMap.set(`users/${OWNER_UID}`, {
+    data: { uid: OWNER_UID, email: 'owner@chitrayan.example', displayName: 'Founder Owner', role: 'owner', disabled: false, emailVerified: true },
+  });
+  storeMap.set(`users/${EDITOR_UID}`, {
+    data: { uid: EDITOR_UID, email: 'editor@chitrayan.example', displayName: 'Content Editor', role: 'content_editor', disabled: false, emailVerified: true },
   });
 
   storeMap.set('books/samudra-ke-us-paar', {
@@ -105,6 +125,23 @@ function resetFirebaseMockState() {
   });
 }
 
+function applyFieldTransforms(
+  base: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v && typeof v === 'object' && '__inc' in v) {
+      out[k] = Number(out[k] || 0) + Number((v as { __inc: number }).__inc);
+    } else if (v && typeof v === 'object' && '__serverTs' in v) {
+      out[k] = new Date().toISOString();
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function makeDocRef(docPath: string) {
   const parts = docPath.split('/');
   const id = parts[parts.length - 1];
@@ -125,11 +162,11 @@ function makeDocRef(docPath: string) {
     },
     async set(data: Record<string, unknown>, opts?: { merge?: boolean }) {
       const existing = opts?.merge ? storeMap.get(docPath)?.data ?? {} : {};
-      storeMap.set(docPath, { data: { ...existing, ...data } });
+      storeMap.set(docPath, { data: applyFieldTransforms(existing, data) });
     },
     async update(data: Record<string, unknown>) {
       const existing = storeMap.get(docPath)?.data ?? {};
-      storeMap.set(docPath, { data: { ...existing, ...data } });
+      storeMap.set(docPath, { data: applyFieldTransforms(existing, data) });
     },
     async delete() {
       storeMap.delete(docPath);
@@ -243,12 +280,13 @@ const fakeFirestore = {
       async get(target: { get?: () => Promise<unknown> }) {
         return target.get?.();
       },
-      set(ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) {
-        storeMap.set(ref.path, { data: { ...data } });
+      set(ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>, opts?: { merge?: boolean }) {
+        const existing = opts?.merge ? storeMap.get(ref.path)?.data ?? {} : {};
+        storeMap.set(ref.path, { data: applyFieldTransforms(existing, data) });
       },
       update(ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) {
         const existing = storeMap.get(ref.path)?.data ?? {};
-        storeMap.set(ref.path, { data: { ...existing, ...data } });
+        storeMap.set(ref.path, { data: applyFieldTransforms(existing, data) });
       },
       delete(ref: ReturnType<typeof makeDocRef>) {
         storeMap.delete(ref.path);
@@ -295,6 +333,14 @@ vi.mock('firebase-admin/auth', () => ({
 
 vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => fakeFirestore,
+  FieldValue: {
+    increment: (n: number) => ({ __inc: n }),
+    serverTimestamp: () => ({ __serverTs: true }),
+  },
+  Timestamp: {
+    now: () => ({ toDate: () => new Date(), toMillis: () => Date.now() }),
+    fromDate: (d: Date) => ({ toDate: () => d, toMillis: () => d.getTime() }),
+  },
 }));
 
 vi.mock('razorpay', () => ({
@@ -334,7 +380,9 @@ import { POST as checkoutDispatchPost } from '../../api/checkout.js';
 import { POST as webhookPost } from '../../api/webhooks/razorpay.js';
 import { GET as readerPagesGet } from '../../api/reader/pages.js';
 import { GET as readerAssetGet } from '../../api/reader/asset.js';
+import { GET as storeGet, POST as storePost } from '../../api/store.js';
 import {
+  DELETE as adminDispatchDelete,
   GET as adminDispatchGet,
   PATCH as adminDispatchPatch,
   POST as adminDispatchPost,
@@ -727,5 +775,274 @@ describe('Firebase + Vercel API Security, Checkout, Webhooks, Protected Assets &
       }),
     );
     expect(rlRes.status).toBe(429);
+  });
+
+  it('enforces Owner / Admin / Content Editor 3-tier RBAC, CMS lifecycle, 27-page Samudra migration, coupons, and audit logs', async () => {
+    // 1. Clean database has zero mock revenue
+    const cleanOv = await adminDispatchGet(
+      new Request('http://localhost/api/admin/overview?range=30d', {
+        headers: { Authorization: 'Bearer token-admin' },
+      }),
+    );
+    expect(cleanOv.status).toBe(200);
+    const cleanOvJson = await cleanOv.json();
+    expect(cleanOvJson.stats.grossRevenuePaise).toBe(0);
+    expect(cleanOvJson.stats.paidOrdersCount).toBe(0);
+
+    // 2. Content Editor allowed editorial endpoints, receives redacted overview (no revenue/orders/users PII), denied admin endpoints
+    const editorOv = await adminDispatchGet(
+      new Request('http://localhost/api/admin/overview', {
+        headers: { Authorization: 'Bearer token-editor' },
+      }),
+    );
+    expect(editorOv.status).toBe(200);
+    const editorOvJson = await editorOv.json();
+    expect(editorOvJson.orders).toEqual([]);
+    expect(editorOvJson.users).toEqual([]);
+    expect(editorOvJson.stats.grossRevenuePaise).toBe(0);
+
+    expect(
+      (
+        await adminDispatchGet(
+          new Request('http://localhost/api/admin/users', {
+            headers: { Authorization: 'Bearer token-editor' },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await adminDispatchGet(
+          new Request('http://localhost/api/admin/coupons', {
+            headers: { Authorization: 'Bearer token-editor' },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await adminDispatchGet(
+          new Request('http://localhost/api/admin/audit-logs', {
+            headers: { Authorization: 'Bearer token-editor' },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+
+    // 3. Admin CANNOT elevate a user to 'owner' or 'admin'; ONLY Owner can manage staff roles
+    const adminRoleEsc = await adminDispatchPatch(
+      new Request('http://localhost/api/admin/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({ targetUid: USER_A_UID, role: 'content_editor' }),
+      }),
+    );
+    expect(adminRoleEsc.status).toBe(403);
+    expect((await adminRoleEsc.json()).code).toBe('OWNER_ROLE_REQUIRED');
+
+    const ownerGrant = await adminDispatchPatch(
+      new Request('http://localhost/api/admin/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({ targetUid: USER_A_UID, role: 'content_editor' }),
+      }),
+    );
+    expect(ownerGrant.status).toBe(200);
+    expect(storeMap.get(`users/${USER_A_UID}`)?.data.role).toBe('content_editor');
+    // Restore User A back to reader cleanly
+    await adminDispatchPatch(
+      new Request('http://localhost/api/admin/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({ targetUid: USER_A_UID, role: 'reader' }),
+      }),
+    );
+
+    // 4. Book CRUD, duplicate draft, publish/unpublish, and delete safeguard on purchased book
+    const createBook = await adminDispatchPost(
+      new Request('http://localhost/api/admin/books', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-editor' },
+        body: JSON.stringify({
+          slug: 'kumbhakarna-sleep',
+          title: 'Kumbhakarna Awakens',
+          hindiTitle: 'कुम्भकर्ण की निद्रा',
+          author: 'Chitrayan Studio',
+          collection: 'Ramayana',
+          language: 'Hindi',
+          availability: 'available',
+          pricePaise: 5900,
+          originalPricePaise: 9900,
+          totalPages: 12,
+          samplePageCount: 3,
+          status: 'draft',
+        }),
+      }),
+    );
+    expect(createBook.status).toBe(200);
+    expect(storeMap.get('books/kumbhakarna-sleep')?.data.published).toBe(false);
+
+    const publishDraft = await adminDispatchPost(
+      new Request('http://localhost/api/admin/books', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-editor' },
+        body: JSON.stringify({ action: 'set_status', slug: 'kumbhakarna-sleep', status: 'published' }),
+      }),
+    );
+    expect(publishDraft.status).toBe(200);
+    expect(storeMap.get('books/kumbhakarna-sleep')?.data.published).toBe(true);
+
+    // Seed an active entitlement on samudra-ke-us-paar and confirm DELETE rejects 409
+    storeMap.set(`users/${USER_A_UID}/entitlements/samudra-ke-us-paar`, {
+      data: { bookId: 'samudra-ke-us-paar', bookSlug: 'samudra-ke-us-paar', status: 'active', orderId: 'ord-existing' },
+    });
+    const delProtected = await adminDispatchDelete(
+      new Request('http://localhost/api/admin/books?slug=samudra-ke-us-paar', {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer token-admin' },
+      }),
+    );
+    expect(delProtected.status).toBe(409);
+
+    const delUnpurchased = await adminDispatchDelete(
+      new Request('http://localhost/api/admin/books?slug=kumbhakarna-sleep', {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer token-admin' },
+      }),
+    );
+    expect(delUnpurchased.status).toBe(200);
+
+    // 5. Story Builder: Preview & apply 27-page Extended Samudra migration keeping pages 1-8 intact
+    const extPreview = await adminDispatchPost(
+      new Request('http://localhost/api/admin/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-editor' },
+        body: JSON.stringify({
+          action: 'preview_extended_samudra',
+          bookSlug: 'samudra-ke-us-paar',
+        }),
+      }),
+    );
+    expect(extPreview.status).toBe(200);
+    const extPlan = await extPreview.json();
+    expect(extPlan.preview.totalPages).toBe(27);
+    expect(extPlan.preview.samplePageCount).toBe(3);
+
+    const extApply = await adminDispatchPost(
+      new Request('http://localhost/api/admin/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-editor' },
+        body: JSON.stringify({
+          action: 'apply_extended_samudra',
+          bookSlug: 'samudra-ke-us-paar',
+        }),
+      }),
+    );
+    expect(extApply.status).toBe(200);
+    expect(storeMap.get('bookDrafts/samudra-ke-us-paar/storyPages/page-27')?.data.chapterTitle).toMatch(
+      /Ram Setu/i,
+    );
+
+    // 6. Coupons: Create FESTIVE20 (20% off), preview via /api/store/coupon-preview, apply in create-order
+    const createCpn = await adminDispatchPost(
+      new Request('http://localhost/api/admin/coupons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({
+          code: 'FESTIVE20',
+          type: 'percentage',
+          value: 20,
+          minOrderPaise: 1000,
+          totalUsageLimit: 10,
+          perUserUsageLimit: 1,
+          active: true,
+        }),
+      }),
+    );
+    expect(createCpn.status).toBe(200);
+
+    const cpnPreview = await storePost(
+      new Request('http://localhost/api/store/coupon-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-b' },
+        body: JSON.stringify({ bookSlug: 'samudra-ke-us-paar', code: 'FESTIVE20' }),
+      }),
+    );
+    expect(cpnPreview.status).toBe(200);
+    const cpnPrevJson = await cpnPreview.json();
+    expect(cpnPrevJson.evaluation.discountPaise).toBe(980);
+    expect(cpnPrevJson.evaluation.finalAmountPaise).toBe(3920);
+
+    const discountedOrder = await createOrderPost(
+      new Request('http://localhost/api/checkout/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-b' },
+        body: JSON.stringify({ bookSlug: 'samudra-ke-us-paar', couponCode: 'FESTIVE20' }),
+      }),
+    );
+    expect(discountedOrder.status).toBe(201);
+    const discOrdJson = await discountedOrder.json();
+    expect(discOrdJson.order.amountPaise).toBe(3920);
+
+    // 7. Website CMS draft -> publish -> rollback + Reviews moderation + Audit logs
+    const saveCmsDraft = await adminDispatchPost(
+      new Request('http://localhost/api/admin/content', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-editor' },
+        body: JSON.stringify({
+          action: 'save_draft',
+          content: { announcementEnabled: true, announcementText: 'Extended Lanka edition preview!' },
+        }),
+      }),
+    );
+    expect(saveCmsDraft.status).toBe(200);
+
+    const pubCms = await adminDispatchPost(
+      new Request('http://localhost/api/admin/content', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-editor' },
+        body: JSON.stringify({ action: 'publish' }),
+      }),
+    );
+    expect(pubCms.status).toBe(200);
+
+    const publicCms = await storeGet(new Request('http://localhost/api/store/site-content'));
+    expect((await publicCms.json()).content.announcementText).toContain('Extended Lanka');
+
+    const revPost = await storePost(
+      new Request('http://localhost/api/store/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-b' },
+        body: JSON.stringify({
+          bookSlug: 'samudra-ke-us-paar',
+          rating: 5,
+          comment: 'Luminous brushwork and moving narration.',
+        }),
+      }),
+    );
+    expect(revPost.status).toBe(201);
+    const reviewId = (await revPost.json()).review.id as string;
+
+    const revApprove = await adminDispatchPatch(
+      new Request('http://localhost/api/admin/reviews', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-editor' },
+        body: JSON.stringify({ reviewId, status: 'approved' }),
+      }),
+    );
+    expect(revApprove.status).toBe(200);
+
+    const revPublicList = await storeGet(
+      new Request('http://localhost/api/store/reviews?bookSlug=samudra-ke-us-paar'),
+    );
+    expect((await revPublicList.json()).totalReviews).toBe(1);
+
+    const auditLogsRes = await adminDispatchGet(
+      new Request('http://localhost/api/admin/audit-logs', {
+        headers: { Authorization: 'Bearer token-owner' },
+      }),
+    );
+    expect(auditLogsRes.status).toBe(200);
+    expect((await auditLogsRes.json()).auditLogs.length).toBeGreaterThan(0);
   });
 });

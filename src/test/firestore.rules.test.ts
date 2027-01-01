@@ -31,6 +31,8 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
   const UID_A = 'user-alice-111';
   const UID_B = 'user-bob-222';
   const UID_ADMIN = 'admin-curator-999';
+  const UID_OWNER = 'owner-founder-001';
+  const UID_EDITOR = 'editor-scribe-555';
 
   beforeAll(async () => {
     const [host, portStr] = EMULATOR_HOST!.split(':');
@@ -87,6 +89,32 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
         photoURL: null,
         emailVerified: true,
         role: 'admin',
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      });
+
+      await setDoc(doc(db, 'users', UID_OWNER), {
+        uid: UID_OWNER,
+        email: 'owner@chitrayan.example',
+        displayName: 'Owner',
+        photoURL: null,
+        emailVerified: true,
+        role: 'owner',
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      });
+
+      await setDoc(doc(db, 'users', UID_EDITOR), {
+        uid: UID_EDITOR,
+        email: 'editor@chitrayan.example',
+        displayName: 'Content Editor',
+        photoURL: null,
+        emailVerified: true,
+        role: 'content_editor',
         disabled: false,
         createdAt: now,
         updatedAt: now,
@@ -329,5 +357,75 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
     await assertFails(getDocs(collection(dbB, 'paymentEvents')));
     // Even Admin client SDK cannot read protectedBooks directly (must go through verified server endpoint)
     await assertFails(getDoc(doc(dbAdmin, 'protectedBooks', 'samudra-ke-us-paar', 'pages', 'page-07')));
+  });
+
+  it('enforces Owner / Admin / Content Editor / Reader rules across bookDrafts, mediaAssets, coupons, reviews, siteContent, and analyticsDaily', async () => {
+    const dbReader = testEnv.authenticatedContext(UID_B, { email_verified: true }).firestore();
+    const dbEditor = testEnv.authenticatedContext(UID_EDITOR, { email_verified: true }).firestore();
+    const dbAdmin = testEnv.authenticatedContext(UID_ADMIN, { email_verified: true }).firestore();
+    const dbOwner = testEnv.authenticatedContext(UID_OWNER, { email_verified: true }).firestore();
+    const dbAnon = testEnv.unauthenticatedContext().firestore();
+    const now = new Date().toISOString();
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'books', 'draft-story'), {
+        id: 'draft-story',
+        slug: 'draft-story',
+        title: 'Secret Draft',
+        published: false,
+      });
+      await setDoc(doc(db, 'bookDrafts', 'samudra-ke-us-paar'), { bookId: 'samudra-ke-us-paar' });
+      await setDoc(doc(db, 'bookDrafts', 'samudra-ke-us-paar', 'storyPages', 'page-01'), {
+        pageNumber: 1,
+      });
+      await setDoc(doc(db, 'mediaAssets', 'asset-1'), { fileName: 'hero.webp' });
+      await setDoc(doc(db, 'coupons', 'FESTIVE20'), { code: 'FESTIVE20', active: true });
+      await setDoc(doc(db, 'couponRedemptions', 'FESTIVE20__user'), { code: 'FESTIVE20' });
+      await setDoc(doc(db, 'reviews', 'rev-approved'), { status: 'approved', rating: 5 });
+      await setDoc(doc(db, 'reviews', 'rev-pending'), { status: 'pending', rating: 4 });
+      await setDoc(doc(db, 'siteContent', 'global'), { featuredBookSlug: 'samudra-ke-us-paar' });
+      await setDoc(doc(db, 'siteContent', 'draft'), { featuredBookSlug: 'samudra-ke-us-paar' });
+      await setDoc(doc(db, 'siteContent', 'settings'), { maintenanceMode: false });
+      await setDoc(doc(db, 'analyticsDaily', '2027-01-01'), { bookViews: 4 });
+      await setDoc(doc(db, 'auditLogs', 'log-1'), { action: 'seed', createdAt: now });
+    });
+
+    // Unpublished book drafts blocked for readers/anon, readable by staff
+    await assertFails(getDoc(doc(dbReader, 'books', 'draft-story')));
+    await assertSucceeds(getDoc(doc(dbEditor, 'books', 'draft-story')));
+    await assertSucceeds(getDoc(doc(dbEditor, 'bookDrafts', 'samudra-ke-us-paar', 'storyPages', 'page-01')));
+    await assertFails(getDoc(doc(dbReader, 'bookDrafts', 'samudra-ke-us-paar')));
+    await assertFails(setDoc(doc(dbOwner, 'bookDrafts', 'new-draft'), { id: 'new-draft' }));
+
+    // Coupons strictly blocked to all client SDK callers
+    await assertFails(getDoc(doc(dbReader, 'coupons', 'FESTIVE20')));
+    await assertFails(getDoc(doc(dbOwner, 'coupons', 'FESTIVE20')));
+    await assertFails(getDoc(doc(dbAdmin, 'couponRedemptions', 'FESTIVE20__user')));
+
+    // Reviews: approved public, pending staff-only
+    await assertSucceeds(getDoc(doc(dbAnon, 'reviews', 'rev-approved')));
+    await assertFails(getDoc(doc(dbReader, 'reviews', 'rev-pending')));
+    await assertSucceeds(getDoc(doc(dbEditor, 'reviews', 'rev-pending')));
+
+    // Site content: global public, draft staff, settings & list admin+owner only
+    await assertSucceeds(getDoc(doc(dbAnon, 'siteContent', 'global')));
+    await assertFails(getDoc(doc(dbReader, 'siteContent', 'draft')));
+    await assertSucceeds(getDoc(doc(dbEditor, 'siteContent', 'draft')));
+    await assertFails(getDoc(doc(dbEditor, 'siteContent', 'settings')));
+    await assertFails(getDocs(collection(dbEditor, 'siteContent')));
+    await assertSucceeds(getDoc(doc(dbAdmin, 'siteContent', 'settings')));
+    await assertSucceeds(getDocs(collection(dbAdmin, 'siteContent')));
+    await assertSucceeds(getDoc(doc(dbOwner, 'siteContent', 'settings')));
+
+    // AnalyticsDaily & MediaAssets readable by staff, write-denied
+    await assertFails(getDoc(doc(dbReader, 'analyticsDaily', '2027-01-01')));
+    await assertSucceeds(getDoc(doc(dbEditor, 'analyticsDaily', '2027-01-01')));
+    await assertSucceeds(getDoc(doc(dbEditor, 'mediaAssets', 'asset-1')));
+
+    // AuditLogs strictly Admin + Owner (denied to Content Editor)
+    await assertFails(getDoc(doc(dbEditor, 'auditLogs', 'log-1')));
+    await assertSucceeds(getDoc(doc(dbAdmin, 'auditLogs', 'log-1')));
+    await assertSucceeds(getDoc(doc(dbOwner, 'auditLogs', 'log-1')));
   });
 });
