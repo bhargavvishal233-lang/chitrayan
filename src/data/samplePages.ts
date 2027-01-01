@@ -76,7 +76,7 @@ export const SAMUDRA_CHAPTERS: ChapterDefinition[] = [
     hindiTitle: 'श्रीराम का संदेश और सेतु',
     startPage: 26,
     endPage: 27,
-    thumbnailPath: '/art/horizon-landscape.webp',
+    thumbnailPath: '/art/scene-bridge.webp',
   },
 ];
 

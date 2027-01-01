@@ -84,8 +84,8 @@ export const DEFAULT_SITE_CONTENT: SiteContentConfig = {
     {
       id: 'bridge',
       title: 'The bridge',
-      image: '/art/horizon-landscape.webp',
-      caption: 'Across the southern sea toward golden Lanka.',
+      image: '/art/scene-bridge.webp',
+      caption: 'Hanuman and the vanara army building the stone bridge across the sea toward golden Lanka.',
     },
   ],
   faqs: [

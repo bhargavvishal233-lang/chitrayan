@@ -79,10 +79,10 @@ export const HERO_SCENES: SceneItem[] = [
   {
     id: 'bridge',
     title: 'The bridge',
-    hindiCaption: 'सागर के उस पार की ओर बढ़ता पथ',
-    englishCaption: 'Across the southern waters toward golden Lanka.',
-    image: '/art/horizon-landscape.webp',
-    alt: 'Sepia watercolor sketch looking across the ocean toward coastal mountains',
+    hindiCaption: 'रामसेतु — सागर पर पहला पत्थर',
+    englishCaption: 'Hanuman and the vanara army building the stone bridge across the sea toward golden Lanka.',
+    image: '/art/scene-bridge.webp',
+    alt: 'Hanuman holding a boulder while vanaras build the Ram Setu stone bridge across the sea toward golden Lanka at sunset',
   },
 ];
 
