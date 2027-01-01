@@ -16,6 +16,12 @@ export const StoryHero: React.FC<StoryHeroProps> = ({ book }) => {
   const owned = isBookOwned(book.slug);
   const progress = getReadingProgress(book.slug);
   const priceLabel = book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : '';
+  const heroSrc = book.heroImage ?? book.coverImage;
+  const heroMobileSrc = book.heroMobileImage ?? heroSrc;
+  const heroAlt =
+    book.slug === 'samudra-ke-us-paar'
+      ? 'Elder Jamvant sitting on coastal rocks gently reminding a crowned young Hanuman of his forgotten strength'
+      : book.synopsis || book.title;
 
   return (
     <section className="story-hero" aria-labelledby="hero-story-title">
@@ -24,11 +30,11 @@ export const StoryHero: React.FC<StoryHeroProps> = ({ book }) => {
           <picture>
             <source
               media="(max-width: 899px)"
-              srcSet={book.heroMobileImage ?? book.heroImage}
+              srcSet={heroMobileSrc}
             />
             <img
-              src={book.heroImage}
-              alt="Elder Jamvant sitting on coastal rocks gently reminding a crowned young Hanuman of his forgotten strength"
+              src={heroSrc}
+              alt={heroAlt}
               className="story-hero__img"
               width={952}
               height={678}
@@ -56,9 +62,6 @@ export const StoryHero: React.FC<StoryHeroProps> = ({ book }) => {
               <SaffronSwash variant="wide" />
             </div>
             <p className="story-hero__subtitle">{book.title}</p>
-            <Link className="edition-details" to={`/books/${book.slug}`}>
-              About the book →
-            </Link>
           </div>
 
           <div className="story-hero__actions">
@@ -87,6 +90,10 @@ export const StoryHero: React.FC<StoryHeroProps> = ({ book }) => {
               Free Preview
             </InkButton>
           </div>
+
+          <Link className="edition-details" to={`/books/${book.slug}`}>
+            About the book <span aria-hidden="true">→</span>
+          </Link>
 
           <img
             src="/art/motif-mountains-sketch.webp"

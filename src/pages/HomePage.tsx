@@ -58,7 +58,10 @@ const HOW_IT_WORKS_STEPS = [
 
 export const HomePage: React.FC = () => {
   const { isSignedIn, ownedSlugs, getReadingProgress, getBookBySlug, catalogue } = useStore();
-  const featuredBook = catalogue[0] ?? FEATURED_BOOK;
+  const featuredBook =
+    catalogue.find((b) => b.slug === FEATURED_BOOK.slug) ??
+    catalogue.find((b) => b.availability === 'available') ??
+    FEATURED_BOOK;
   const ownedBooks = isSignedIn
     ? ownedSlugs
         .map((slug) => getBookBySlug(slug))

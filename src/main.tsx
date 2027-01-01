@@ -13,8 +13,8 @@ import '@fontsource/lora/700.css';
 import '@fontsource/lora/700-italic.css';
 import './styles/tokens.css';
 import './styles/sketchbook.css';
-import './styles/edition.css';
 import { App } from './App';
+import './styles/edition.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

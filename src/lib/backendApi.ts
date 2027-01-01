@@ -12,7 +12,7 @@ import {
   where,
   type Firestore,
 } from 'firebase/firestore';
-import type { BookItem, CollectionId, GalleryItem } from '../data/books';
+import { BOOKS_CATALOGUE, type BookItem, type CollectionId, type GalleryItem } from '../data/books';
 import type { StorySpreadPage } from '../data/samplePages';
 
 export type AccountRole = 'reader' | 'admin';
@@ -211,13 +211,31 @@ export function mapDbOrderStatus(raw: string): OrderStatus {
   }
 }
 
+const CANONICAL_BOOK_ORDER = new Map(BOOKS_CATALOGUE.map((book, idx) => [book.slug, idx]));
+
+export function sortBooksCanonical(books: BookItem[]): BookItem[] {
+  return [...books].sort((a, b) => {
+    const aAvail = a.availability === 'available' ? 0 : 1;
+    const bAvail = b.availability === 'available' ? 0 : 1;
+    if (aAvail !== bAvail) return aAvail - bAvail;
+    const aRank = CANONICAL_BOOK_ORDER.get(a.slug) ?? Number.MAX_SAFE_INTEGER;
+    const bRank = CANONICAL_BOOK_ORDER.get(b.slug) ?? Number.MAX_SAFE_INTEGER;
+    if (aRank !== bRank) return aRank - bRank;
+    return a.title.localeCompare(b.title);
+  });
+}
+
 function mapBookDoc(id: string, data: Record<string, unknown>): BookItem {
+  const slug = String(data.slug || id);
+  const nonEmptyString = (val: unknown): string | undefined =>
+    typeof val === 'string' && val.trim() ? val : undefined;
+
   return {
     id,
-    slug: String(data.slug || id),
+    slug,
     sku: String(data.sku || ''),
     title: String(data.title || ''),
-    hindiTitle: typeof data.hindiTitle === 'string' ? data.hindiTitle : undefined,
+    hindiTitle: nonEmptyString(data.hindiTitle),
     collection: String(data.collection || 'Ramayana') as CollectionId,
     language: 'Hindi',
     totalPages: Number(data.totalPages || 10),
@@ -232,10 +250,10 @@ function mapBookDoc(id: string, data: Record<string, unknown>): BookItem {
       : [],
     coverImage: String(data.coverImage || ''),
     coverPortraitImage: String(data.coverPortraitImage || ''),
-    heroImage: typeof data.heroImage === 'string' ? data.heroImage : undefined,
-    heroMobileImage: typeof data.heroMobileImage === 'string' ? data.heroMobileImage : undefined,
+    heroImage: nonEmptyString(data.heroImage),
+    heroMobileImage: nonEmptyString(data.heroMobileImage),
     wishlistImage: String(data.wishlistImage || ''),
-    shorelineImage: typeof data.shorelineImage === 'string' ? data.shorelineImage : undefined,
+    shorelineImage: nonEmptyString(data.shorelineImage),
     gallery: Array.isArray(data.gallery) ? (data.gallery as GalleryItem[]) : [],
     searchKeywords: Array.isArray(data.searchKeywords)
       ? data.searchKeywords.map((x) => String(x))
@@ -305,7 +323,9 @@ export async function fetchPublicBooks(db: Firestore): Promise<BookItem[] | null
   const q = query(collection(db, 'books'), where('published', '==', true));
   const snap = await getDocs(q);
   if (snap.empty) return null;
-  return snap.docs.map((d) => mapBookDoc(d.id, d.data() as Record<string, unknown>));
+  return sortBooksCanonical(
+    snap.docs.map((d) => mapBookDoc(d.id, d.data() as Record<string, unknown>)),
+  );
 }
 
 export async function fetchPublicPreviewPages(
