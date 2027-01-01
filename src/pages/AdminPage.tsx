@@ -18,6 +18,7 @@ type AdminTab = 'analytics' | 'books' | 'chapters' | 'orders' | 'users' | 'readi
 export const AdminPage: React.FC = () => {
   const {
     authReady,
+    isLoadingAccount,
     isSignedIn,
     userId,
     accountRole,
@@ -178,7 +179,7 @@ export const AdminPage: React.FC = () => {
     <div className="policy-page admin-page">
       <SiteHeader />
       <main id="main-content" className="app-main app-main--with-mobile-nav container-sketch policy-wrap">
-        {!authReady ? (
+        {!authReady || isLoadingAccount ? (
           <PaperSurface variant="raised" showCorners className="policy-card admin-card">
             <p>Verifying administrator permissions…</p>
           </PaperSurface>

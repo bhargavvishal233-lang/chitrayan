@@ -67,13 +67,29 @@ function renderOrderBadge(status: OrderRecord['status']) {
 }
 
 export const OrdersPage: React.FC = () => {
-  const { authReady, isSignedIn, orders, getBookBySlug, showToast } = useStore();
+  const { authReady, isLoadingAccount, isSignedIn, orders, getBookBySlug, showToast } = useStore();
 
   usePageMeta({
     title: 'Orders & Help — Chitrayan · चित्रायन',
     description: 'View your Chitrayan order history, download guidance, and support policies.',
     noIndex: true,
   });
+
+  if (!authReady || isLoadingAccount) {
+    return (
+      <div className="orders-page">
+        <SiteHeader />
+        <main id="main-content" className="app-main app-main--with-mobile-nav container-sketch orders-wrap">
+          <EmptyState
+            variant="bookshelf"
+            title="Loading your orders…"
+            description="Checking your account session and verified payment history."
+          />
+          <Footer />
+        </main>
+      </div>
+    );
+  }
 
   if (authReady && !isSignedIn) {
     return <Navigate to="/sign-in?returnTo=%2Forders" replace />;

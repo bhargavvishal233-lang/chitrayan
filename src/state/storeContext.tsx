@@ -224,6 +224,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const toastIdRef = useRef(0);
   const authEpochRef = useRef(0);
   const activeUidRef = useRef<string | null>(null);
+  const suppressAutoSyncRef = useRef(false);
+  const inFlightSnapshotRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const fetchAbortRef = useRef<AbortController | null>(null);
 
   const showToast = useCallback(
@@ -258,6 +260,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     fetchAbortRef.current?.abort();
     fetchAbortRef.current = null;
     activeUidRef.current = null;
+    inFlightSnapshotRef.current = null;
     setAuthUser(null);
     setProfile(null);
     setOrders([]);
@@ -269,9 +272,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const loadSnapshotForUser = useCallback(
-    async (user: User, syncServer = true) => {
+    async (user: User, syncServer = true, forceReload = false) => {
       if (!firebase) return;
       const uid = user.uid;
+
+      if (!forceReload && inFlightSnapshotRef.current?.uid === uid) {
+        await inFlightSnapshotRef.current.promise;
+        return;
+      }
+
       const epoch = ++authEpochRef.current;
 
       fetchAbortRef.current?.abort();
@@ -291,39 +300,47 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setAuthUser(user);
       setIsLoadingAccount(true);
 
-      try {
-        await ensureUserProfileDoc(firebase.db, user).catch(() => {});
-        if (syncServer) {
-          const token = await user.getIdToken().catch(() => null);
-          if (token) {
-            await apiSyncSession(token).catch(() => {});
+      const work = (async () => {
+        try {
+          await ensureUserProfileDoc(firebase.db, user).catch(() => {});
+          if (syncServer) {
+            const token = await user.getIdToken().catch(() => null);
+            if (token) {
+              await apiSyncSession(token).catch(() => {});
+            }
+          }
+          const snapshot = await fetchUserAccountSnapshot(firebase.db, user);
+          if (authEpochRef.current !== epoch || activeUidRef.current !== uid) {
+            return;
+          }
+          if (snapshot.profile?.disabled) {
+            clearAccountState();
+            await firebaseSignOut(firebase.auth).catch(() => {});
+            showToast('Your account has been disabled.');
+            return;
+          }
+          setProfile(snapshot.profile);
+          setOrders(snapshot.orders);
+          setEntitlements(snapshot.entitlements);
+          setWishlistSlugs(snapshot.wishlistSlugs);
+          setProgressByBook(snapshot.progressByBook);
+          setBookmarksByBook(snapshot.bookmarksByBook);
+        } catch (err) {
+          if (authEpochRef.current !== epoch) return;
+          console.error('[store] failed loading Firebase user snapshot', err);
+        } finally {
+          if (inFlightSnapshotRef.current?.uid === uid) {
+            inFlightSnapshotRef.current = null;
+          }
+          if (authEpochRef.current === epoch) {
+            setIsLoadingAccount(false);
+            setAuthReady(true);
           }
         }
-        const snapshot = await fetchUserAccountSnapshot(firebase.db, user);
-        if (authEpochRef.current !== epoch || activeUidRef.current !== uid) {
-          return;
-        }
-        if (snapshot.profile?.disabled) {
-          clearAccountState();
-          await firebaseSignOut(firebase.auth).catch(() => {});
-          showToast('Your account has been disabled.');
-          return;
-        }
-        setProfile(snapshot.profile);
-        setOrders(snapshot.orders);
-        setEntitlements(snapshot.entitlements);
-        setWishlistSlugs(snapshot.wishlistSlugs);
-        setProgressByBook(snapshot.progressByBook);
-        setBookmarksByBook(snapshot.bookmarksByBook);
-      } catch (err) {
-        if (authEpochRef.current !== epoch) return;
-        console.error('[store] failed loading Firebase user snapshot', err);
-      } finally {
-        if (authEpochRef.current === epoch) {
-          setIsLoadingAccount(false);
-          setAuthReady(true);
-        }
-      }
+      })();
+
+      inFlightSnapshotRef.current = { uid, promise: work };
+      await work;
     },
     [firebase, clearAccountState, showToast],
   );
@@ -385,6 +402,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
+      if (suppressAutoSyncRef.current) {
+        setAuthUser(user);
+        return;
+      }
+
       if (user.uid !== activeUidRef.current) {
         void loadSnapshotForUser(user, true);
       } else {
@@ -423,7 +445,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const refreshAccountSnapshot = useCallback(async () => {
     const current = firebase?.auth.currentUser ?? authUser;
     if (!firebase || !current) return;
-    await loadSnapshotForUser(current, false);
+    await loadSnapshotForUser(current, false, true);
   }, [firebase, authUser, loadSnapshotForUser]);
 
   const signInWithGoogle = useCallback(
@@ -431,8 +453,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!firebase) {
         return { error: firebaseConfigError || 'Firebase is not configured yet.' };
       }
+      suppressAutoSyncRef.current = true;
       try {
         const res = await signInWithPopup(firebase.auth, firebase.googleProvider);
+        suppressAutoSyncRef.current = false;
         if (res.user) {
           await loadSnapshotForUser(res.user, true);
         }
@@ -452,6 +476,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return { redirected: true };
         }
         return { error: formatFirebaseAuthError(err) };
+      } finally {
+        suppressAutoSyncRef.current = false;
       }
     },
     [firebase, firebaseConfigError, loadSnapshotForUser],
@@ -486,16 +512,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!firebase) {
         return { error: firebaseConfigError || 'Firebase is not configured yet.' };
       }
+      suppressAutoSyncRef.current = true;
       try {
         const cred = await signInWithEmailAndPassword(
           firebase.auth,
           email.trim().toLowerCase(),
           password,
         );
+        suppressAutoSyncRef.current = false;
         await loadSnapshotForUser(cred.user, true);
         return {};
       } catch (err) {
         return { error: formatFirebaseAuthError(err) };
+      } finally {
+        suppressAutoSyncRef.current = false;
       }
     },
     [firebase, firebaseConfigError, loadSnapshotForUser],
@@ -511,6 +541,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!firebase) {
         return { error: firebaseConfigError || 'Firebase is not configured yet.' };
       }
+      suppressAutoSyncRef.current = true;
       try {
         const cred = await createUserWithEmailAndPassword(
           firebase.auth,
@@ -528,13 +559,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         } catch {
           verificationSent = false;
         }
-        await loadSnapshotForUser(cred.user, true);
+        suppressAutoSyncRef.current = false;
+        await loadSnapshotForUser(cred.user, true, true);
+        showToast(
+          verificationSent
+            ? 'Account created. Verification email sent.'
+            : 'Account created cleanly.',
+        );
         return { verificationSent };
       } catch (err) {
         return { error: formatFirebaseAuthError(err) };
+      } finally {
+        suppressAutoSyncRef.current = false;
       }
     },
-    [firebase, firebaseConfigError, loadSnapshotForUser],
+    [firebase, firebaseConfigError, loadSnapshotForUser, showToast],
   );
 
   const resendVerificationEmail = useCallback(async (): Promise<{ error?: string }> => {

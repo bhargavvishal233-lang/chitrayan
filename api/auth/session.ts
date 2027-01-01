@@ -42,7 +42,7 @@ export async function POST(request: Request): Promise<Response> {
     role = existing?.role === 'admin' ? 'admin' : 'reader';
     const baseProfile = {
       uid: ctx.uid,
-      email: ctx.email,
+      email: ctx.email ?? '',
       displayName: ctx.displayName,
       photoURL:
         typeof ctx.token.picture === 'string'
