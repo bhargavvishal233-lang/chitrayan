@@ -592,7 +592,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const user = firebase?.auth.currentUser ?? authUser;
     if (!firebase || !user) return false;
     await reload(user);
-    await loadSnapshotForUser(user, true);
+    if (user.emailVerified) {
+      await user.getIdToken(true).catch(() => {});
+    }
+    await loadSnapshotForUser(user, true, true);
     return Boolean(user.emailVerified);
   }, [firebase, authUser, loadSnapshotForUser]);
 
@@ -635,7 +638,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         await applyActionCode(firebase.auth, oobCode);
         if (firebase.auth.currentUser) {
           await reload(firebase.auth.currentUser);
-          await loadSnapshotForUser(firebase.auth.currentUser, true);
+          await firebase.auth.currentUser.getIdToken(true).catch(() => {});
+          await loadSnapshotForUser(firebase.auth.currentUser, true, true);
         }
         showToast('Email verified cleanly!');
         return {};

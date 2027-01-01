@@ -19,13 +19,17 @@ export const WishlistToggle: React.FC<WishlistToggleProps> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { isSignedIn, isWishlisted, toggleWishlist, showToast } = useStore();
+  const { authReady, isSignedIn, isWishlisted, toggleWishlist, showToast } = useStore();
   const saved = isWishlisted(slug);
   const [flicking, setFlicking] = useState(false);
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
+
+    if (!authReady) {
+      return;
+    }
 
     if (!isSignedIn) {
       const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
