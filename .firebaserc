@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "demo-chitrayan"
+    "default": "demo-chitrayan",
+    "chitryan": "chitryan"
   }
 }

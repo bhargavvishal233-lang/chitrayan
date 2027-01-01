@@ -8,7 +8,8 @@
  *   FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_PROJECT_ID=demo-chitrayan node scripts/seed-firestore.mjs
  */
 
-import { initializeApp, cert } from 'firebase-admin/app';
+import fs from 'node:fs';
+import { initializeApp, cert, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import {
   BOOKS_SEED,
@@ -16,11 +17,46 @@ import {
   SAMUDRA_PROTECTED_PAGES_SEED,
 } from '../api/_lib/catalogueSeed.ts';
 
+function loadCredentialConfig() {
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  const gacPath = (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+  if (rawJson) {
+    const parsed = JSON.parse(rawJson);
+    return {
+      projectId: parsed.project_id,
+      clientEmail: parsed.client_email,
+      privateKey: (parsed.private_key || '').replace(/\\n/g, '\n'),
+    };
+  }
+  if (gacPath && fs.existsSync(gacPath)) {
+    const parsed = JSON.parse(fs.readFileSync(gacPath, 'utf8'));
+    return {
+      projectId: parsed.project_id,
+      clientEmail: parsed.client_email,
+      privateKey: (parsed.private_key || '').replace(/\\n/g, '\n'),
+    };
+  }
+  return {
+    projectId: (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim(),
+    clientEmail: (process.env.FIREBASE_CLIENT_EMAIL || '').trim(),
+    privateKey: (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
+  };
+}
+
 const isEmulator = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
-const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || (isEmulator ? 'demo-chitrayan' : '');
+const creds = loadCredentialConfig();
+const projectId =
+  (process.env.FIREBASE_PROJECT_ID || '').trim() ||
+  creds.projectId ||
+  (isEmulator ? 'demo-chitrayan' : '');
 
 if (!projectId) {
   console.error('Missing FIREBASE_PROJECT_ID.');
+  process.exit(1);
+}
+
+if (!isEmulator && (!creds.clientEmail || !creds.privateKey)) {
+  console.error('Missing FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY (or GOOGLE_APPLICATION_CREDENTIALS).');
   process.exit(1);
 }
 
@@ -29,8 +65,8 @@ const app = isEmulator
   : initializeApp({
       credential: cert({
         projectId,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL!,
-        privateKey: (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
+        clientEmail: creds.clientEmail,
+        privateKey: creds.privateKey,
       }),
       projectId,
     });
@@ -82,3 +118,5 @@ for (const page of SAMUDRA_PROTECTED_PAGES_SEED) {
 }
 
 console.log('Firestore catalogue & protected pages seeded cleanly.');
+await deleteApp(app);
+process.exit(0);
