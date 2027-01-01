@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import type { BookItem } from '../data/books';
+import { useStore } from '../state/storeContext';
 import { BookCover } from './BookCover';
 import { InkButton } from './InkButton';
 import { PaperSurface, Tape } from './PaperSurface';
@@ -14,6 +15,9 @@ interface WishlistRowProps {
 }
 
 export const WishlistRow: React.FC<WishlistRowProps> = ({ book }) => {
+  const { isBookFreeToRead } = useStore();
+  const freeToRead = isBookFreeToRead(book);
+
   return (
     <PaperSurface as="article" variant="raised" className="wishlist-row">
       <Link to={`/books/${book.slug}`} className="wishlist-row__media">
@@ -37,6 +41,7 @@ export const WishlistRow: React.FC<WishlistRowProps> = ({ book }) => {
             pricePaise={book.pricePaise}
             availability={book.availability}
             size="inline"
+            freeToRead={freeToRead}
           />
         </div>
       </div>
@@ -44,7 +49,7 @@ export const WishlistRow: React.FC<WishlistRowProps> = ({ book }) => {
       <div className="wishlist-row__actions">
         {book.availability === 'available' ? (
           <InkButton to={`/books/${book.slug}`} variant="primary" size="md">
-            View book
+            {freeToRead ? 'Read for Free' : 'View book'}
           </InkButton>
         ) : (
           <span className="wishlist-row__placeholder" aria-hidden="true" />
@@ -58,12 +63,16 @@ export const WishlistRow: React.FC<WishlistRowProps> = ({ book }) => {
 interface LibraryShelfRowProps {
   book: BookItem;
   currentPage: number;
+  isFreeRead?: boolean;
+  freeLaunchMode?: boolean;
   onDownloadClick: () => void;
 }
 
 export const LibraryRow: React.FC<LibraryShelfRowProps> = ({
   book,
   currentPage,
+  isFreeRead = false,
+  freeLaunchMode = false,
   onDownloadClick,
 }) => {
   const safePage = Math.max(1, Math.min(book.totalPages, currentPage));
@@ -71,10 +80,14 @@ export const LibraryRow: React.FC<LibraryShelfRowProps> = ({
   const isCompleted = safePage >= book.totalPages;
   const actionLabel =
     safePage <= 1
-      ? 'Start reading'
+      ? isFreeRead || freeLaunchMode
+        ? 'Start Reading'
+        : 'Start reading'
       : isCompleted
         ? 'Read again'
-        : 'Resume reading';
+        : isFreeRead || freeLaunchMode
+          ? 'Continue Reading'
+          : 'Resume reading';
 
   return (
     <div className="library-shelf-wrap">
@@ -119,15 +132,17 @@ export const LibraryRow: React.FC<LibraryShelfRowProps> = ({
             >
               {actionLabel}
             </InkButton>
-            <InkButton
-              type="button"
-              variant="outline"
-              size="md"
-              onClick={onDownloadClick}
-              iconLeft={<IconDownload size={18} />}
-            >
-              Download PDF
-            </InkButton>
+            {!isFreeRead && (
+              <InkButton
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={onDownloadClick}
+                iconLeft={<IconDownload size={18} />}
+              >
+                Download PDF
+              </InkButton>
+            )}
           </div>
         </div>
 

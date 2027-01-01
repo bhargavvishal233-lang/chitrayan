@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isBookCurrentlyFree, loadAccessPolicy } from '../accessControl.js';
 import {
   applyCouponReservationInTx,
   evaluateCouponForUser,
@@ -105,13 +106,38 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { db } = admin;
-  const bookSnap = await db.collection('books').doc(bookSlug).get();
+  const [policy, bookSnap] = await Promise.all([
+    loadAccessPolicy(db),
+    db.collection('books').doc(bookSlug).get(),
+  ]);
   const book = bookSnap.data();
+
+  if (policy.freeLaunchMode) {
+    return jsonNoStore(
+      {
+        ok: false,
+        code: 'FREE_LAUNCH_MODE_ACTIVE',
+        message: 'All published stories are free to read during Free Launch Mode. Payments are disabled.',
+      },
+      409,
+    );
+  }
 
   if (!bookSnap.exists || !book || book.published !== true) {
     return jsonNoStore(
       { ok: false, code: 'BOOK_NOT_FOUND', message: 'Requested book was not found.' },
       404,
+    );
+  }
+
+  if (isBookCurrentlyFree(book, policy)) {
+    return jsonNoStore(
+      {
+        ok: false,
+        code: 'BOOK_IS_FREE',
+        message: 'This story is currently marked as free to read by Chitrayan.',
+      },
+      409,
     );
   }
 

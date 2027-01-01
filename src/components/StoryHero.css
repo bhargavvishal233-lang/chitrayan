@@ -41,6 +41,26 @@
   z-index: 2;
 }
 
+.story-hero__free-badge-wrap {
+  margin-bottom: 8px;
+}
+
+.story-hero__free-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 13px;
+  border-radius: 999px;
+  border: 1.5px solid #c96a1c;
+  background: linear-gradient(135deg, rgba(244, 180, 74, 0.25), rgba(213, 135, 40, 0.14));
+  color: #8f390e;
+  font-family: var(--font-latin);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .story-hero__title {
   margin: 0;
   font-size: var(--text-hero-hi);

@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
+import {
+  isBookCurrentlyFree,
+  loadAccessPolicy,
+  normalizeAccessPolicy,
+} from './_lib/accessControl.js';
 import { evaluateCouponForUser } from './_lib/couponsHelper.js';
 import {
   enforceCorsAndCsrf,
@@ -25,6 +30,7 @@ const ALLOWED_EVENTS = new Set([
   'purchase_success',
   'reading_progress',
   'book_complete',
+  'guest_registration',
 ]);
 
 function resolveAction(request: Request): string {
@@ -46,22 +52,57 @@ export async function GET(request: Request): Promise<Response> {
 
   if (action === 'site-content') {
     if (!hasFirebaseServerConfig()) {
-      return jsonNoStore({ ok: true, content: DEFAULT_SITE_CONTENT, source: 'defaults' }, 200);
+      const defPolicy = normalizeAccessPolicy(null);
+      return jsonNoStore(
+        {
+          ok: true,
+          content: {
+            ...DEFAULT_SITE_CONTENT,
+            freeLaunchMode: defPolicy.freeLaunchMode,
+            requireRegistrationForFullRead: defPolicy.requireRegistrationForFullRead,
+            freeAccessEndingNotice: defPolicy.freeAccessEndingNotice,
+          },
+          source: 'defaults',
+        },
+        200,
+      );
     }
     try {
       const admin = getFirebaseAdmin();
-      const snap = await admin.db.collection('siteContent').doc('global').get();
+      const [snap, policy] = await Promise.all([
+        admin.db.collection('siteContent').doc('global').get(),
+        loadAccessPolicy(admin.db),
+      ]);
       const data = snap.exists ? (snap.data() as Record<string, unknown>) : {};
       return jsonNoStore(
         {
           ok: true,
-          content: { ...DEFAULT_SITE_CONTENT, ...data },
+          content: {
+            ...DEFAULT_SITE_CONTENT,
+            ...data,
+            freeLaunchMode: policy.freeLaunchMode,
+            requireRegistrationForFullRead: policy.requireRegistrationForFullRead,
+            freeAccessEndingNotice: policy.freeAccessEndingNotice,
+          },
           source: snap.exists ? 'firestore' : 'defaults',
         },
         200,
       );
     } catch {
-      return jsonNoStore({ ok: true, content: DEFAULT_SITE_CONTENT, source: 'defaults' }, 200);
+      const defPolicy = normalizeAccessPolicy(null);
+      return jsonNoStore(
+        {
+          ok: true,
+          content: {
+            ...DEFAULT_SITE_CONTENT,
+            freeLaunchMode: defPolicy.freeLaunchMode,
+            requireRegistrationForFullRead: defPolicy.requireRegistrationForFullRead,
+            freeAccessEndingNotice: defPolicy.freeAccessEndingNotice,
+          },
+          source: 'defaults',
+        },
+        200,
+      );
     }
   }
 
@@ -151,10 +192,28 @@ export async function POST(request: Request): Promise<Response> {
       const counts = (existing.counts as Record<string, number>) ?? {};
       const byBook = (existing.byBook as Record<string, Record<string, number>>) ?? {};
       const bookCounts = byBook[bookSlug] ?? {};
+      const seenHashes = (existing.seenHashes as Record<string, number>) ?? {};
+
+      // Deduplicate identical (anonHash, eventType, bookSlug) per day to preserve Spark writes.
+      const dedupeKey = `${eventType}:${bookSlug}:${anonHash}`;
+      const isDedupeEvent =
+        eventType === 'book_view' ||
+        eventType === 'preview_start' ||
+        eventType === 'preview_complete' ||
+        eventType === 'guest_registration' ||
+        eventType === 'reading_progress';
+
+      if (isDedupeEvent && seenHashes[dedupeKey]) {
+        return;
+      }
 
       counts[eventType] = Number(counts[eventType] || 0) + 1;
       bookCounts[eventType] = Number(bookCounts[eventType] || 0) + 1;
       byBook[bookSlug] = bookCounts;
+
+      if (isDedupeEvent && Object.keys(seenHashes).length < 4000) {
+        seenHashes[dedupeKey] = 1;
+      }
 
       tx.set(
         dailyRef,
@@ -162,20 +221,79 @@ export async function POST(request: Request): Promise<Response> {
           dayKey,
           counts,
           byBook,
+          seenHashes,
           updatedAt: now.toISOString(),
         },
         { merge: true },
       );
 
-      tx.set(eventRef, {
-        eventType,
-        bookSlug,
-        anonHash,
-        createdAt: now.toISOString(),
-      });
+      // Avoid writing redundant event documents for granular reading_progress on Spark plan.
+      if (eventType !== 'reading_progress') {
+        tx.set(eventRef, {
+          eventType,
+          bookSlug,
+          anonHash,
+          createdAt: now.toISOString(),
+        });
+      }
     });
 
     return jsonNoStore({ ok: true, recorded: true }, 201);
+  }
+
+  if (action === 'library-add') {
+    const authRes = await requireAuthUser(request, admin);
+    if ('response' in authRes) return authRes.response;
+    const { uid } = authRes.ctx;
+
+    const limited = await enforceRateLimit(admin.db, `lib-add:u:${uid}`, 30, 60);
+    if (limited) return limited;
+
+    const bodyRes = await readJsonBody(request, 2048);
+    if ('response' in bodyRes) return bodyRes.response;
+    const bookSlug = typeof bodyRes.data.bookSlug === 'string' ? bodyRes.data.bookSlug.trim().toLowerCase() : '';
+    if (!SLUG_PATTERN.test(bookSlug)) {
+      return jsonNoStore({ ok: false, code: 'INVALID_BOOK_SLUG', message: 'Valid bookSlug required.' }, 400);
+    }
+
+    const [policy, bookSnap, entSnap] = await Promise.all([
+      loadAccessPolicy(admin.db),
+      admin.db.collection('books').doc(bookSlug).get(),
+      admin.db.collection('users').doc(uid).collection('entitlements').doc(bookSlug).get(),
+    ]);
+    const book = bookSnap.data();
+    const ent = entSnap.data();
+    const hasPaidEntitlement = Boolean(entSnap.exists && ent?.status === 'active' && !ent?.revokedAt);
+
+    if (!bookSnap.exists || !book || book.published !== true || book.availability !== 'available') {
+      return jsonNoStore({ ok: false, code: 'BOOK_UNAVAILABLE', message: 'Story is not available yet.' }, 404);
+    }
+
+    if (!hasPaidEntitlement && !isBookCurrentlyFree(book, policy)) {
+      return jsonNoStore(
+        { ok: false, code: 'ENTITLEMENT_REQUIRED', message: 'Purchase required to add this paid book.' },
+        403,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    await admin.db
+      .collection('users')
+      .doc(uid)
+      .collection('library')
+      .doc(bookSlug)
+      .set(
+        {
+          bookId: bookSlug,
+          bookSlug,
+          accessType: hasPaidEntitlement ? 'paid' : policy.freeLaunchMode ? 'free_launch' : 'free_book',
+          addedAt: nowIso,
+          lastOpenedAt: nowIso,
+        },
+        { merge: true },
+      );
+
+    return jsonNoStore({ ok: true, bookSlug, added: true }, 200);
   }
 
   if (action === 'reviews') {
@@ -249,7 +367,16 @@ export async function POST(request: Request): Promise<Response> {
       return jsonNoStore({ ok: false, code: 'INVALID_BOOK_SLUG', message: 'Invalid book slug.' }, 400);
     }
 
-    const bookSnap = await admin.db.collection('books').doc(bookSlug).get();
+    const [policy, bookSnap] = await Promise.all([
+      loadAccessPolicy(admin.db),
+      admin.db.collection('books').doc(bookSlug).get(),
+    ]);
+    if (policy.freeLaunchMode) {
+      return jsonNoStore(
+        { ok: false, code: 'FREE_LAUNCH_MODE_ACTIVE', message: 'Discount coupons are paused while all books are free.' },
+        409,
+      );
+    }
     const book = bookSnap.data();
     if (!bookSnap.exists || !book || book.availability !== 'available' || !book.pricePaise) {
       return jsonNoStore({ ok: false, code: 'BOOK_NOT_FOR_SALE', message: 'Book not available for checkout.' }, 404);

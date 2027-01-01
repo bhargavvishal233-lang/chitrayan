@@ -255,3 +255,31 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+.home-announcement--free {
+  background: linear-gradient(90deg, rgba(244, 180, 74, 0.22), rgba(213, 135, 40, 0.16), rgba(244, 180, 74, 0.22));
+  border-bottom: 1px solid rgba(201, 106, 28, 0.34);
+}
+
+.home-announcement__free-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid #c96a1c;
+  background: rgba(255, 250, 240, 0.85);
+  color: #8f390e;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.home-announcement__hindi {
+  font-weight: 600;
+  color: #4f2511;
+}
+
+.home-announcement__notice {
+  font-size: 0.86rem;
+  color: #7c3818;
+}

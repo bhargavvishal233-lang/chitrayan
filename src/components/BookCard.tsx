@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import type { BookItem } from '../data/books';
+import { useStore } from '../state/storeContext';
 import { Tape } from './PaperSurface';
 import { Price } from './Price';
 import { WishlistToggle } from './WishlistToggle';
@@ -12,6 +13,9 @@ interface BookCardProps {
 }
 
 export const BookCard: React.FC<BookCardProps> = ({ book, index = 0 }) => {
+  const { isBookFreeToRead } = useStore();
+  const freeToRead = isBookFreeToRead(book);
+
   return (
     <article className="book-card">
       <div className="book-card__bookmark">
@@ -52,6 +56,7 @@ export const BookCard: React.FC<BookCardProps> = ({ book, index = 0 }) => {
               pricePaise={book.pricePaise}
               availability={book.availability}
               size="pill"
+              freeToRead={freeToRead}
             />
           </div>
         </div>

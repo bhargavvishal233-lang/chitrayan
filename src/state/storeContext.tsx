@@ -37,6 +37,7 @@ import {
   type ReaderPagesSuccess,
   type UserProfileRecord,
   type VerifyPaymentSuccess,
+  apiAddBookToLibrary,
   apiAdminUpdateUser,
   apiAdminUpsertBook,
   apiAdminUpsertChapter,
@@ -47,7 +48,9 @@ import {
   apiFetchDownloadUrl,
   apiFetchReaderPages,
   apiReconcileOrder,
+  apiSaveReaderProgress,
   apiSyncSession,
+  apiToggleReaderBookmark,
   apiVerifyPayment,
   ensureUserProfileDoc,
   fetchBackendHealth,
@@ -59,6 +62,7 @@ import {
   DEFAULT_STOREFRONT_CONTENT,
   type SiteContentData,
   fetchStoreSiteContent,
+  trackStoreAnalytics,
 } from '../lib/adminApi';
 
 const LEGACY_LOCAL_STATE_KEYS = [
@@ -105,7 +109,11 @@ interface StoreContextValue {
   backendHealth: BackendHealthStatus;
   catalogue: BookItem[];
   getBookBySlug: (slug: string | undefined) => BookItem | undefined;
+  freeLaunchMode: boolean;
+  requireRegistrationForFullRead: boolean;
+  freeAccessEndingNotice: string | null;
   ownedSlugs: string[];
+  librarySlugs: string[];
   wishlistSlugs: string[];
   orders: OrderRecord[];
   entitlements: Record<string, EntitlementRecord>;
@@ -134,10 +142,14 @@ interface StoreContextValue {
   deleteAccount: () => Promise<{ error?: string; requiresRecentLogin?: boolean }>;
   signOut: () => Promise<void>;
   isBookOwned: (slug: string) => boolean;
+  isBookFreeToRead: (book: BookItem | undefined) => boolean;
+  isBookInLibrary: (slug: string) => boolean;
+  canReadBookNow: (book: BookItem | undefined) => boolean;
+  addBookToMyBooks: (slug: string) => Promise<boolean>;
   isWishlisted: (slug: string) => boolean;
   toggleWishlist: (slug: string) => Promise<void>;
   getReadingProgress: (slug: string) => BookReadingProgress;
-  setLastReadPage: (slug: string, page: number) => Promise<void>;
+  setLastReadPage: (slug: string, page: number, addReadingSeconds?: number) => Promise<void>;
   resetReadingProgress: (slug: string) => Promise<void>;
   togglePageBookmark: (slug: string, page: number) => Promise<void>;
   isPageBookmarked: (slug: string, page: number) => boolean;
@@ -216,9 +228,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [siteContent, setSiteContent] = useState<SiteContentData>(DEFAULT_STOREFRONT_CONTENT);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [entitlements, setEntitlements] = useState<Record<string, EntitlementRecord>>({});
+  const [librarySlugs, setLibrarySlugs] = useState<string[]>([]);
   const [wishlistSlugs, setWishlistSlugs] = useState<string[]>([]);
   const [progressByBook, setProgressByBook] = useState<
-    Record<string, { lastPage: number; totalPages: number; updatedAtIso: string }>
+    Record<
+      string,
+      {
+        lastPage: number;
+        totalPages: number;
+        updatedAtIso: string;
+        maxPageReached?: number;
+        readingSeconds?: number;
+      }
+    >
   >({});
   const [bookmarksByBook, setBookmarksByBook] = useState<Record<string, number[]>>({});
 
@@ -298,6 +320,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setProfile(null);
     setOrders([]);
     setEntitlements({});
+    setLibrarySlugs([]);
     setWishlistSlugs([]);
     setProgressByBook({});
     setBookmarksByBook({});
@@ -325,6 +348,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setProfile(null);
         setOrders([]);
         setEntitlements({});
+        setLibrarySlugs([]);
         setWishlistSlugs([]);
         setProgressByBook({});
         setBookmarksByBook({});
@@ -340,7 +364,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (syncServer) {
             const token = await user.getIdToken().catch(() => null);
             if (token) {
-              await apiSyncSession(token).catch(() => {});
+              const syncRes = await apiSyncSession(token).catch(() => ({ ok: false, isNewUser: false }));
+              if (syncRes.ok && syncRes.isNewUser) {
+                trackStoreAnalytics('guest_registration', 'global');
+              }
             }
           }
           const snapshot = await fetchUserAccountSnapshot(firebase.db, user);
@@ -356,6 +383,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setProfile(snapshot.profile);
           setOrders(snapshot.orders);
           setEntitlements(snapshot.entitlements);
+          setLibrarySlugs(snapshot.librarySlugs ?? []);
           setWishlistSlugs(snapshot.wishlistSlugs);
           setProgressByBook(snapshot.progressByBook);
           setBookmarksByBook(snapshot.bookmarksByBook);
@@ -737,13 +765,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return {};
   }, [getFreshIdToken, signOut, showToast]);
 
-  const ownedSlugs = useMemo(
+  const freeLaunchMode = useMemo(() => {
+    if (backendHealth.ok && typeof backendHealth.freeLaunchMode === 'boolean') {
+      return backendHealth.freeLaunchMode;
+    }
+    if (typeof siteContent.freeLaunchMode === 'boolean') {
+      return siteContent.freeLaunchMode;
+    }
+    return false;
+  }, [backendHealth.ok, backendHealth.freeLaunchMode, siteContent.freeLaunchMode]);
+
+  const requireRegistrationForFullRead = useMemo(() => {
+    if (backendHealth.ok && typeof backendHealth.requireRegistrationForFullRead === 'boolean') {
+      return backendHealth.requireRegistrationForFullRead;
+    }
+    if (typeof siteContent.requireRegistrationForFullRead === 'boolean') {
+      return siteContent.requireRegistrationForFullRead;
+    }
+    return true;
+  }, [
+    backendHealth.ok,
+    backendHealth.requireRegistrationForFullRead,
+    siteContent.requireRegistrationForFullRead,
+  ]);
+
+  const freeAccessEndingNotice = useMemo(
     () =>
-      Object.values(entitlements)
-        .filter((e) => e.status === 'active' && !e.revokedAtIso)
-        .map((e) => e.bookSlug),
-    [entitlements],
+      (typeof backendHealth.freeAccessEndingNotice === 'string' &&
+        backendHealth.freeAccessEndingNotice.trim()) ||
+      (typeof siteContent.freeAccessEndingNotice === 'string' &&
+        siteContent.freeAccessEndingNotice.trim()) ||
+      null,
+    [backendHealth.freeAccessEndingNotice, siteContent.freeAccessEndingNotice],
   );
+
+  const isBookFreeToRead = useCallback(
+    (book: BookItem | undefined): boolean => {
+      if (!book || book.availability !== 'available') return false;
+      if (freeLaunchMode) return true;
+      return book.accessMode === 'free';
+    },
+    [freeLaunchMode],
+  );
+
+  const ownedSlugs = useMemo(() => {
+    const paid = Object.values(entitlements)
+      .filter((e) => e.status === 'active' && !e.revokedAtIso)
+      .map((e) => e.bookSlug);
+    const merged = new Set<string>([...paid, ...librarySlugs]);
+    return Array.from(merged);
+  }, [entitlements, librarySlugs]);
 
   const isBookOwned = useCallback(
     (slug: string): boolean => {
@@ -752,6 +823,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return Boolean(ent && ent.status === 'active' && !ent.revokedAtIso);
     },
     [authUser, entitlements],
+  );
+
+  const isBookInLibrary = useCallback(
+    (slug: string): boolean => {
+      if (!authUser) return false;
+      return isBookOwned(slug) || librarySlugs.includes(slug);
+    },
+    [authUser, isBookOwned, librarySlugs],
+  );
+
+  const canReadBookNow = useCallback(
+    (book: BookItem | undefined): boolean => {
+      if (!book) return false;
+      if (authUser && isStaffClientRole(profile?.role ?? 'reader')) return true;
+      if (authUser && isBookOwned(book.slug)) return true;
+      if (book.availability !== 'available') return false;
+      if (isBookFreeToRead(book)) {
+        return Boolean(authUser) || !requireRegistrationForFullRead;
+      }
+      return false;
+    },
+    [authUser, profile?.role, isBookOwned, isBookFreeToRead, requireRegistrationForFullRead],
   );
 
   const isWishlisted = useCallback(
@@ -790,6 +883,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             bookSlug: slug,
             addedAt: new Date().toISOString(),
           });
+          trackStoreAnalytics('wishlist_add', slug);
           showToast(`Saved "${book?.title ?? slug}" to wishlist`);
         } catch {
           setWishlistSlugs((prev) => prev.filter((s) => s !== slug));
@@ -817,18 +911,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const setLastReadPage = useCallback(
-    async (slug: string, page: number) => {
-      if (!firebase || !authUser || !isBookOwned(slug)) return;
+    async (slug: string, page: number, addReadingSeconds = 0) => {
       const book = getBookBySlug(slug);
+      if (!firebase || !authUser || !canReadBookNow(book)) return;
       const bookId = book?.id || slug;
       const totalPages = book?.totalPages || 27;
       const safePage = Math.max(1, Math.min(totalPages, page));
       const nowIso = new Date().toISOString();
+      const todayKey = nowIso.slice(0, 10);
 
-      setProgressByBook((prev) => ({
-        ...prev,
-        [slug]: { lastPage: safePage, totalPages, updatedAtIso: nowIso },
-      }));
+      setProgressByBook((prev) => {
+        const cur = prev[slug];
+        const prevMax = cur?.maxPageReached ?? cur?.lastPage ?? 1;
+        return {
+          ...prev,
+          [slug]: {
+            lastPage: safePage,
+            totalPages,
+            maxPageReached: Math.max(prevMax, safePage),
+            readingSeconds: (cur?.readingSeconds ?? 0) + Math.max(0, addReadingSeconds),
+            updatedAtIso: nowIso,
+          },
+        };
+      });
+
+      if (isBookFreeToRead(book)) {
+        setLibrarySlugs((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
+      }
+
+      const token = await getFreshIdToken(false);
+      if (token) {
+        const apiRes = await apiSaveReaderProgress(token, {
+          bookSlug: slug,
+          pageNumber: safePage,
+          addReadingSeconds,
+        });
+        if (apiRes.ok) return;
+      }
 
       try {
         await setDoc(
@@ -838,6 +957,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             bookSlug: slug,
             lastPage: safePage,
             totalPages,
+            maxPageReached: Math.max(progressByBook[slug]?.maxPageReached ?? 1, safePage),
+            lastReadDate: todayKey,
             completedAt: safePage >= totalPages ? nowIso : null,
             updatedAt: nowIso,
           },
@@ -847,7 +968,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         console.error('[store] failed updating Firestore readingProgress', err);
       }
     },
-    [firebase, authUser, isBookOwned, getBookBySlug],
+    [firebase, authUser, canReadBookNow, isBookFreeToRead, getBookBySlug, getFreshIdToken, progressByBook],
   );
 
   const resetReadingProgress = useCallback(
@@ -867,12 +988,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const togglePageBookmark = useCallback(
     async (slug: string, page: number) => {
-      if (!firebase || !authUser || !isBookOwned(slug)) {
-        showToast('Purchase this edition to save personal page bookmarks.');
+      const book = getBookBySlug(slug);
+      if (!firebase || !authUser || !canReadBookNow(book)) {
+        showToast(
+          isBookFreeToRead(book)
+            ? 'Sign in free to save personal page bookmarks.'
+            : 'Purchase this edition to save personal page bookmarks.',
+        );
         return;
       }
 
-      const bookId = getBookBySlug(slug)?.id || slug;
+      const bookId = book?.id || slug;
       const bookmarkId = `${bookId}_${page}`;
       const ref = doc(firebase.db, 'users', authUser.uid, 'bookmarks', bookmarkId);
       const currentMarks = bookmarksByBook[slug] ?? [];
@@ -883,6 +1009,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...prev,
           [slug]: (prev[slug] ?? []).filter((p) => p !== page),
         }));
+        const token = await getFreshIdToken(false);
+        if (token) {
+          const apiRes = await apiToggleReaderBookmark(token, slug, page);
+          if (apiRes.ok) {
+            showToast(`Removed bookmark on page ${page}`);
+            return;
+          }
+        }
         try {
           await deleteDoc(ref);
           showToast(`Removed bookmark on page ${page}`);
@@ -898,6 +1032,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...prev,
           [slug]: Array.from(new Set([...(prev[slug] ?? []), page])).sort((a, b) => a - b),
         }));
+        const token = await getFreshIdToken(false);
+        if (token) {
+          const apiRes = await apiToggleReaderBookmark(token, slug, page);
+          if (apiRes.ok) {
+            showToast(`Bookmarked page ${page}`);
+            return;
+          }
+        }
         try {
           await setDoc(ref, {
             bookId,
@@ -915,7 +1057,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
     },
-    [firebase, authUser, isBookOwned, getBookBySlug, bookmarksByBook, showToast],
+    [firebase, authUser, canReadBookNow, isBookFreeToRead, getBookBySlug, bookmarksByBook, getFreshIdToken, showToast],
+  );
+
+  const addBookToMyBooks = useCallback(
+    async (slug: string): Promise<boolean> => {
+      const book = getBookBySlug(slug);
+      if (!authUser || !book) {
+        showToast('Sign in free to add stories to My Books.');
+        return false;
+      }
+      setLibrarySlugs((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
+      const token = await getFreshIdToken(false);
+      if (!token) return false;
+      const res = await apiAddBookToLibrary(token, slug);
+      if (!res.ok) {
+        showToast(res.message);
+        return false;
+      }
+      showToast(`Added "${book.title}" to My Books`);
+      return true;
+    },
+    [authUser, getBookBySlug, getFreshIdToken, showToast],
   );
 
   const getOrderById = useCallback(
@@ -1023,9 +1186,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const loadEntitledBookPages = useCallback(
     async (slug: string, signal?: AbortSignal): Promise<ReaderPagesSuccess | ApiErrorResult> => {
-      return callWithAuthRetry((token) => apiFetchReaderPages(token, slug, signal));
+      const token = await getFreshIdToken(false);
+      if (token) {
+        return callWithAuthRetry((t) => apiFetchReaderPages(t, slug, signal));
+      }
+      return apiFetchReaderPages(null, slug, signal);
     },
-    [callWithAuthRetry],
+    [callWithAuthRetry, getFreshIdToken],
   );
 
   const getProtectedDownloadUrl = useCallback(
@@ -1099,7 +1266,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       backendHealth,
       catalogue,
       getBookBySlug,
+      freeLaunchMode,
+      requireRegistrationForFullRead,
+      freeAccessEndingNotice,
       ownedSlugs,
+      librarySlugs,
       wishlistSlugs,
       orders,
       entitlements,
@@ -1120,6 +1291,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       deleteAccount,
       signOut,
       isBookOwned,
+      isBookFreeToRead,
+      isBookInLibrary,
+      canReadBookNow,
+      addBookToMyBooks,
       isWishlisted,
       toggleWishlist,
       getReadingProgress,
@@ -1156,7 +1331,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       backendHealth,
       catalogue,
       getBookBySlug,
+      freeLaunchMode,
+      requireRegistrationForFullRead,
+      freeAccessEndingNotice,
       ownedSlugs,
+      librarySlugs,
       wishlistSlugs,
       orders,
       entitlements,
@@ -1177,6 +1356,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       deleteAccount,
       signOut,
       isBookOwned,
+      isBookFreeToRead,
+      isBookInLibrary,
+      canReadBookNow,
+      addBookToMyBooks,
       isWishlisted,
       toggleWishlist,
       getReadingProgress,

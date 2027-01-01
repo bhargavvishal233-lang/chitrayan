@@ -73,9 +73,19 @@ export interface EntitlementRecord {
   revokeReason?: string | null;
 }
 
+export interface LibraryItemRecord {
+  bookId: string;
+  bookSlug: string;
+  accessType: 'free_launch' | 'free_book' | 'paid';
+  addedAtIso: string;
+  lastOpenedAtIso?: string;
+}
+
 export interface BookProgressRecord {
   lastPage: number;
   totalPages: number;
+  maxPageReached?: number;
+  readingSeconds?: number;
   updatedAtIso: string;
 }
 
@@ -83,6 +93,7 @@ export interface UserAccountSnapshot {
   profile: UserProfileRecord | null;
   orders: OrderRecord[];
   entitlements: Record<string, EntitlementRecord>;
+  librarySlugs: string[];
   wishlistSlugs: string[];
   progressByBook: Record<string, BookProgressRecord>;
   bookmarksByBook: Record<string, number[]>;
@@ -96,6 +107,11 @@ export interface BackendHealthStatus {
   razorpayConfigured: boolean;
   webhookConfigured: boolean;
   razorpayMode: 'test' | 'live' | 'unconfigured';
+  freeLaunchMode?: boolean;
+  freeLaunchSource?: 'owner_setting' | 'env_flag' | 'default_restricted';
+  requireRegistrationForFullRead?: boolean;
+  freeAccessEndingNotice?: string | null;
+  paymentsActive?: boolean;
 }
 
 export interface ApiErrorResult {
@@ -144,6 +160,9 @@ export interface ReaderPagesSuccess {
   plannedExtendedPages: number;
   credit?: string;
   chapters?: ChapterDefinition[];
+  accessReason?: string;
+  isFreeAccess?: boolean;
+  isPaidEntitlement?: boolean;
   signedUrlExpiresInSeconds: number;
   pages: ReaderPageItem[];
 }
@@ -163,6 +182,7 @@ export interface AdminBookDoc extends BookItem {
 export interface AdminOverviewSuccess {
   ok: true;
   viewerRole?: AccountRole;
+  freeLaunchMode?: boolean;
   range?: {
     rangeKey: string;
     startMs: number;
@@ -174,6 +194,13 @@ export interface AdminOverviewSuccess {
     booksCount: number;
     publishedBooksCount?: number;
     usersCount: number;
+    newRegistrationsCount?: number;
+    dailyActiveReaders?: number;
+    monthlyActiveReaders?: number;
+    returningReadersCount?: number;
+    avgReadingDurationSeconds?: number;
+    guestToRegistrationRatePct?: number;
+    guestRegistrationsCount?: number;
     ordersCount: number;
     paidOrdersCount: number;
     pendingOrdersCount: number;
@@ -190,6 +217,14 @@ export interface AdminOverviewSuccess {
     readingCompletionRatePct?: number;
     totalBookmarksSaved: number;
   };
+  popularStories?: Array<{
+    bookId: string;
+    title: string;
+    uniqueReaders: number;
+    completionRatePct: number;
+    avgDurationSeconds: number;
+    bookViews: number;
+  }>;
   charts?: {
     dailySales: Array<{ day: string; salesCount: number; revenuePaise: number }>;
     weeklySales: Array<{ week: string; salesCount: number; revenuePaise: number }>;
@@ -204,6 +239,7 @@ export interface AdminOverviewSuccess {
       checkoutStarts: number;
       purchases: number;
       completedReaders: number;
+      guestRegistrations?: number;
     };
   };
   books: Array<Record<string, unknown>>;
@@ -219,11 +255,18 @@ export interface AdminOverviewSuccess {
   orders: Array<Record<string, unknown>>;
   readingAnalytics: Array<{
     bookId: string;
+    title?: string;
+    uniqueReaders?: number;
     activeReaders: number;
     averagePage: number;
+    avgDurationSeconds?: number;
     completedCount: number;
     completionRatePct?: number;
     bookmarkCount: number;
+    bookViews?: number;
+    previewStarts?: number;
+    popularityScore?: number;
+    pageDropOff?: Array<{ pageNumber: number; readersReached: number; retentionPct: number }>;
   }>;
   recentEvents: Array<Record<string, unknown>>;
   auditLogs: Array<Record<string, unknown>>;
@@ -294,6 +337,8 @@ function mapBookDoc(id: string, data: Record<string, unknown>): BookItem {
     checkoutFormatLabel: String(data.checkoutFormatLabel || 'Hindi · Illustrated Edition'),
     pricePaise: typeof data.pricePaise === 'number' ? data.pricePaise : null,
     availability: data.availability === 'available' ? 'available' : 'coming_soon',
+    accessMode:
+      data.accessMode === 'free' || data.accessMode === 'paid' ? data.accessMode : 'default',
     hindiDescription: nonEmptyString(data.hindiDescription),
     credit: nonEmptyString(data.credit),
     synopsis: String(data.synopsis || ''),
@@ -366,6 +411,10 @@ export async function fetchBackendHealth(signal?: AbortSignal): Promise<BackendH
       razorpayConfigured: false,
       webhookConfigured: false,
       razorpayMode: 'unconfigured',
+      freeLaunchMode: false,
+      requireRegistrationForFullRead: true,
+      freeAccessEndingNotice: null,
+      paymentsActive: false,
     };
   }
   return res;
@@ -467,11 +516,12 @@ export async function fetchUserAccountSnapshot(
 ): Promise<UserAccountSnapshot> {
   const uid = user.uid;
 
-  const [profileSnap, ordersSnap, entSnap, wishlistSnap, progressSnap, bookmarksSnap] =
+  const [profileSnap, ordersSnap, entSnap, librarySnap, wishlistSnap, progressSnap, bookmarksSnap] =
     await Promise.all([
       getDoc(doc(db, 'users', uid)),
       getDocs(query(collection(db, 'orders'), where('uid', '==', uid), orderBy('createdAt', 'desc'))),
       getDocs(collection(db, 'users', uid, 'entitlements')),
+      getDocs(collection(db, 'users', uid, 'library')).catch(() => ({ docs: [] })),
       getDocs(query(collection(db, 'users', uid, 'wishlist'), orderBy('addedAt', 'desc'))),
       getDocs(collection(db, 'users', uid, 'readingProgress')),
       getDocs(collection(db, 'users', uid, 'bookmarks')),
@@ -536,6 +586,7 @@ export async function fetchUserAccountSnapshot(
     };
   }
 
+  const librarySlugs = librarySnap.docs.map((d) => String(d.data().bookSlug || d.id));
   const wishlistSlugs = wishlistSnap.docs.map((d) => String(d.data().bookSlug || d.id));
 
   const progressByBook: Record<string, BookProgressRecord> = {};
@@ -563,20 +614,65 @@ export async function fetchUserAccountSnapshot(
     profile,
     orders,
     entitlements,
+    librarySlugs,
     wishlistSlugs,
     progressByBook,
     bookmarksByBook,
   };
 }
 
-export async function apiSyncSession(idToken: string): Promise<void> {
-  await fetchJsonSafe('/api/auth/session', {
+export async function apiSyncSession(idToken: string): Promise<{ ok: boolean; isNewUser?: boolean }> {
+  const res = await fetchJsonSafe<{ ok: true; isNewUser?: boolean }>('/api/auth/session', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${idToken}`,
       'Content-Type': 'application/json',
     },
     body: '{}',
+  });
+  return res.ok ? { ok: true, isNewUser: Boolean(res.isNewUser) } : { ok: false };
+}
+
+export async function apiAddBookToLibrary(
+  idToken: string,
+  bookSlug: string,
+): Promise<{ ok: true; bookSlug: string } | ApiErrorResult> {
+  return fetchJsonSafe<{ ok: true; bookSlug: string }>('/api/store?action=library-add', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ bookSlug }),
+  });
+}
+
+export async function apiSaveReaderProgress(
+  idToken: string,
+  payload: { bookSlug: string; pageNumber: number; addReadingSeconds?: number },
+): Promise<{ ok: true; bookSlug: string; lastPage: number } | ApiErrorResult> {
+  return fetchJsonSafe<{ ok: true; bookSlug: string; lastPage: number }>('/api/reader/pages', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ action: 'progress', ...payload }),
+  });
+}
+
+export async function apiToggleReaderBookmark(
+  idToken: string,
+  bookSlug: string,
+  pageNumber: number,
+): Promise<{ ok: true; bookmarked: boolean; pageNumber: number } | ApiErrorResult> {
+  return fetchJsonSafe<{ ok: true; bookmarked: boolean; pageNumber: number }>('/api/reader/pages', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ action: 'bookmark', bookSlug, pageNumber }),
   });
 }
 
@@ -670,18 +766,17 @@ export async function apiReconcileOrder(
 }
 
 export async function apiFetchReaderPages(
-  idToken: string,
+  idToken: string | null,
   bookSlug: string,
   signal?: AbortSignal,
 ): Promise<ReaderPagesSuccess | ApiErrorResult> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
   return fetchJsonSafe<ReaderPagesSuccess>(
     `/api/reader/pages?slug=${encodeURIComponent(bookSlug)}`,
     {
       method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
+      headers,
       cache: 'no-store',
       signal,
     },

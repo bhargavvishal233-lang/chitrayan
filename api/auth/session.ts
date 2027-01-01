@@ -35,12 +35,21 @@ export async function POST(request: Request): Promise<Response> {
 
   const userRef = admin.db.collection('users').doc(ctx.uid);
   const nowIso = new Date().toISOString();
+  const todayKey = nowIso.slice(0, 10);
 
   let role = ctx.role;
+  let isNewUser = false;
   await admin.db.runTransaction(async (tx) => {
     const snap = await tx.get(userRef);
     const existing = snap.data();
     role = parseAppRole(existing?.role);
+    isNewUser = !snap.exists;
+
+    const prevDay = typeof existing?.lastActiveDay === 'string' ? existing.lastActiveDay : '';
+    const prevDaysCount = Number(existing?.activeDaysCount || (snap.exists ? 1 : 0));
+    const activeDaysCount =
+      !snap.exists ? 1 : prevDay === todayKey ? prevDaysCount : prevDaysCount + 1;
+
     const baseProfile = {
       uid: ctx.uid,
       email: ctx.email ?? '',
@@ -52,6 +61,8 @@ export async function POST(request: Request): Promise<Response> {
       emailVerified: ctx.emailVerified,
       role,
       disabled: Boolean(existing?.disabled),
+      lastActiveDay: todayKey,
+      activeDaysCount,
       lastLoginAt: nowIso,
       updatedAt: nowIso,
     };
@@ -68,6 +79,7 @@ export async function POST(request: Request): Promise<Response> {
   return jsonNoStore(
     {
       ok: true,
+      isNewUser,
       user: {
         uid: ctx.uid,
         email: ctx.email,

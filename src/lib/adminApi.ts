@@ -79,6 +79,9 @@ export interface SiteContentData {
     youtube: string;
     x: string;
   };
+  freeLaunchMode?: boolean;
+  requireRegistrationForFullRead?: boolean;
+  freeAccessEndingNotice?: string | null;
   updatedAt?: string;
 }
 
@@ -468,7 +471,24 @@ export async function adminGetSettings(idToken: string) {
     ownerSetupCommand: string;
     staffAccounts: Array<Record<string, unknown>>;
     settings: Record<string, unknown>;
-    razorpayStatus: { configured: boolean; webhookConfigured: boolean; mode: string };
+    books?: Array<{
+      slug: string;
+      title: string;
+      hindiTitle: string | null;
+      availability: 'available' | 'coming_soon';
+      published: boolean;
+      accessMode: 'default' | 'free' | 'paid';
+      effectivelyFree: boolean;
+      pricePaise: number | null;
+      samplePageCount: number;
+      totalPages: number;
+    }>;
+    razorpayStatus: {
+      configured: boolean;
+      webhookConfigured: boolean;
+      mode: string;
+      paymentsActive?: boolean;
+    };
     securityPosture?: {
       tokenRevocationCheck: boolean;
       recentAuthMaxAgeSeconds: number;
@@ -579,7 +599,8 @@ export function trackStoreAnalytics(
     | 'checkout_start'
     | 'purchase_success'
     | 'reading_progress'
-    | 'book_complete',
+    | 'book_complete'
+    | 'guest_registration',
   bookSlug = 'global',
 ): void {
   try {

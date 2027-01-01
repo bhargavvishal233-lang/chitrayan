@@ -25,11 +25,12 @@ describe('Firestore Rules & Indexes Static Security Audit', () => {
     expect(rules).toMatch(/match \/orders\/\{orderId\}\s*\{[\s\S]*allow create, update, delete: if false;/);
   });
 
-  it('prevents client role escalation and binds readingProgress/bookmarks to active entitlements', () => {
+  it('prevents client role escalation and binds readingProgress/bookmarks to entitlements or free access', () => {
     expect(rules).toContain("request.resource.data.role == 'reader'");
     expect(rules).toContain("areImmutableFieldsUnchanged(['uid', 'role', 'disabled', 'createdAt'])");
     expect(rules).toContain('hasActiveEntitlement(uid, bookId)');
-    expect(rules).toContain('hasActiveEntitlement(uid, request.resource.data.bookId)');
+    expect(rules).toContain('canReadOrTrackBook(uid, request.resource.data.bookId)');
+    expect(rules).toMatch(/match \/library\/\{bookId\}\s*\{[\s\S]*allow write: if false;/);
   });
 
   it('declares composite indexes for published books, user orders, wishlist, paymentEvents, and previewPages', () => {

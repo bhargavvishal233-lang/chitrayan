@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { formatInrFromPaise } from '../utils/currency';
 import {
   fetchBookReviews,
@@ -22,9 +22,14 @@ import './BookDetailPage.css';
 
 export const BookDetailPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
+  const navigate = useNavigate();
   const {
     getBookBySlug,
     isBookOwned,
+    isBookFreeToRead,
+    isBookInLibrary,
+    canReadBookNow,
+    addBookToMyBooks,
     getReadingProgress,
     isSignedIn,
     withAdminAuth,
@@ -37,6 +42,7 @@ export const BookDetailPage: React.FC = () => {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [addingToLibrary, setAddingToLibrary] = useState(false);
 
   useEffect(() => {
     if (!book) return;
@@ -102,11 +108,27 @@ export const BookDetailPage: React.FC = () => {
     );
   }
 
-  const isAvailable = book.availability === 'available' && book.pricePaise !== null;
+  const freeMode = isBookFreeToRead(book);
+  const isAvailable =
+    book.availability === 'available' && (book.pricePaise !== null || freeMode);
   const owned = isBookOwned(book.slug);
+  const inLibrary = isBookInLibrary(book.slug);
+  const canRead = canReadBookNow(book);
   const progress = getReadingProgress(book.slug);
   const selectedScene =
     selectedGalleryIdx !== null ? book.gallery[selectedGalleryIdx] ?? null : null;
+
+  const handleAddToLibrary = async () => {
+    if (!isSignedIn) {
+      navigate(
+        `/sign-in?mode=signup&returnTo=${encodeURIComponent(`/books/${book.slug}`)}`,
+      );
+      return;
+    }
+    setAddingToLibrary(true);
+    await addBookToMyBooks(book.slug);
+    setAddingToLibrary(false);
+  };
 
   const accordionItems = [
     {
@@ -115,7 +137,14 @@ export const BookDetailPage: React.FC = () => {
       content: (
         <div className="book-detail__about-copy">
           {book.aboutParagraphs.map((para, idx) => (
-            <p key={idx}>{para}</p>
+            <p key={idx}>
+              {freeMode
+                ? para
+                    .replace(/\s*for\s*₹\s*\d[\d,.]*/gi, '')
+                    .replace(/\s*\(MRP\s*₹\s*\d[\d,.]*\)/gi, '')
+                    .replace(/\s*at\s*₹\s*\d[\d,.]*/gi, '')
+                : para}
+            </p>
           ))}
         </div>
       ),
@@ -234,6 +263,17 @@ export const BookDetailPage: React.FC = () => {
               </h1>
             )}
 
+            {isAvailable && freeMode && (
+              <div style={{ marginBottom: 'var(--space-2)' }}>
+                <Price
+                  pricePaise={book.pricePaise}
+                  availability={book.availability}
+                  size="inline"
+                  freeToRead
+                />
+              </div>
+            )}
+
             <p className="book-detail__specs">
               <span>{book.language} Edition</span>
               <span aria-hidden="true">•</span>
@@ -279,30 +319,72 @@ export const BookDetailPage: React.FC = () => {
 
             {isAvailable ? (
               <div className="book-detail__actions">
-                {owned ? (
-                  <InkButton
-                    to={`/read/${book.slug}?page=${progress.lastPage}`}
-                    variant="primary"
-                    size="lg"
-                  >
-                    {progress.lastPage > 1 ? 'Resume reading' : 'Read book'}
-                  </InkButton>
+                {freeMode ? (
+                  <>
+                    <InkButton
+                      to={
+                        inLibrary
+                          ? `/read/${book.slug}?page=${Math.max(1, progress.lastPage)}`
+                          : canRead
+                            ? `/read/${book.slug}?page=1`
+                            : `/books/${book.slug}/preview?page=1`
+                      }
+                      variant="primary"
+                      size="lg"
+                    >
+                      {inLibrary
+                        ? progress.lastPage > 1
+                          ? 'Continue Reading'
+                          : 'Start Reading'
+                        : 'Read for Free'}
+                    </InkButton>
+                    {!inLibrary && (
+                      <InkButton
+                        type="button"
+                        variant="outline"
+                        size="lg"
+                        loading={addingToLibrary}
+                        onClick={handleAddToLibrary}
+                      >
+                        Add to My Books
+                      </InkButton>
+                    )}
+                    <InkButton
+                      to={`/books/${book.slug}/preview?page=1`}
+                      variant="outline"
+                      size="lg"
+                    >
+                      Free Preview
+                    </InkButton>
+                  </>
                 ) : (
-                  <InkButton
-                    to={`/checkout/${book.slug}`}
-                    variant="primary"
-                    size="lg"
-                  >
-                    Buy eBook {formatInrFromPaise(book.pricePaise!)}
-                  </InkButton>
+                  <>
+                    {owned ? (
+                      <InkButton
+                        to={`/read/${book.slug}?page=${progress.lastPage}`}
+                        variant="primary"
+                        size="lg"
+                      >
+                        {progress.lastPage > 1 ? 'Resume reading' : 'Read book'}
+                      </InkButton>
+                    ) : (
+                      <InkButton
+                        to={`/checkout/${book.slug}`}
+                        variant="primary"
+                        size="lg"
+                      >
+                        Buy eBook {formatInrFromPaise(book.pricePaise!)}
+                      </InkButton>
+                    )}
+                    <InkButton
+                      to={`/books/${book.slug}/preview?page=1`}
+                      variant="outline"
+                      size="lg"
+                    >
+                      Free Preview
+                    </InkButton>
+                  </>
                 )}
-                <InkButton
-                  to={`/books/${book.slug}/preview?page=1`}
-                  variant="outline"
-                  size="lg"
-                >
-                  Free Preview
-                </InkButton>
               </div>
             ) : (
               <div className="book-detail__coming-soon-box">

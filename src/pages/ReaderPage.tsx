@@ -44,6 +44,8 @@ export const ReaderPage: React.FC = () => {
     firebaseConfigError,
     getBookBySlug,
     isBookOwned,
+    isBookFreeToRead,
+    canReadBookNow,
     getReadingProgress,
     setLastReadPage,
     resetReadingProgress,
@@ -57,6 +59,8 @@ export const ReaderPage: React.FC = () => {
 
   const book = getBookBySlug(slug);
   const owned = book ? isBookOwned(book.slug) : false;
+  const freeMode = book ? isBookFreeToRead(book) : false;
+  const hasAccess = book ? canReadBookNow(book) : false;
 
   const [allPages, setAllPages] = useState<ReaderPageItem[]>([]);
   const [chaptersMeta, setChaptersMeta] = useState<ChapterDefinition[]>([]);
@@ -85,6 +89,9 @@ export const ReaderPage: React.FC = () => {
   const chapterBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const textScrollRef = useRef<HTMLDivElement>(null);
   const touchStartX = useRef<number | null>(null);
+  const pageEnteredAtRef = useRef<number>(Date.now());
+  const lastTrackedKeyRef = useRef<string | null>(null);
+  const completionTrackedSlugRef = useRef<string | null>(null);
 
   useEffect(() => {
     saveReaderPrefs({ fontScale, soundMuted });
@@ -104,7 +111,7 @@ export const ReaderPage: React.FC = () => {
     setChaptersMeta([]);
     setPagesError(null);
 
-    if (!authReady || isLoadingAccount || !isSignedIn || !book || !owned || !firebaseConfigured) {
+    if (!authReady || isLoadingAccount || !book || !hasAccess || !firebaseConfigured) {
       return;
     }
 
@@ -142,7 +149,7 @@ export const ReaderPage: React.FC = () => {
     isSignedIn,
     userId,
     book,
-    owned,
+    hasAccess,
     firebaseConfigured,
     reloadNonce,
     loadEntitledBookPages,
@@ -172,14 +179,23 @@ export const ReaderPage: React.FC = () => {
   });
 
   useEffect(() => {
-    if (!authReady || !book || !isSignedIn || !owned || pagesError || allPages.length === 0) {
+    if (!authReady || !book || !hasAccess || pagesError || allPages.length === 0) {
       return;
     }
-    void setLastReadPage(book.slug, currentPage);
-    if (currentPage > 1) {
-      trackStoreAnalytics('reading_progress', book.slug);
+    if (isSignedIn) {
+      const trackKey = `${book.slug}:${currentPage}`;
+      if (lastTrackedKeyRef.current !== trackKey) {
+        const elapsedSec =
+          lastTrackedKeyRef.current !== null
+            ? Math.min(600, Math.max(0, Math.round((Date.now() - pageEnteredAtRef.current) / 1000)))
+            : 0;
+        pageEnteredAtRef.current = Date.now();
+        lastTrackedKeyRef.current = trackKey;
+        void setLastReadPage(book.slug, currentPage, elapsedSec);
+      }
     }
-    if (currentPage >= totalPages) {
+    if (currentPage >= totalPages && completionTrackedSlugRef.current !== book.slug) {
+      completionTrackedSlugRef.current = book.slug;
       trackStoreAnalytics('book_complete', book.slug);
     }
     if (Number(searchParams.get('page')) !== currentPage) {
@@ -189,7 +205,7 @@ export const ReaderPage: React.FC = () => {
     authReady,
     book,
     isSignedIn,
-    owned,
+    hasAccess,
     pagesError,
     allPages.length,
     currentPage,
@@ -283,7 +299,7 @@ export const ReaderPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!book || !isSignedIn || !owned) return;
+    if (!book || !hasAccess) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
@@ -317,7 +333,7 @@ export const ReaderPage: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [book, isSignedIn, owned, currentPage, chaptersOpen, showCompletion, goToPage, handleNextOrFinish, navigate, closeChapters]);
+  }, [book, hasAccess, currentPage, chaptersOpen, showCompletion, goToPage, handleNextOrFinish, navigate, closeChapters]);
 
   const effectiveChapters: ChapterDefinition[] = useMemo(() => {
     if (chaptersMeta.length > 0) return chaptersMeta;
@@ -402,20 +418,24 @@ export const ReaderPage: React.FC = () => {
     );
   }
 
-  if (!isSignedIn) {
+  if (!isSignedIn && !hasAccess) {
     const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
     return <Navigate to={`/sign-in?returnTo=${returnTo}`} replace />;
   }
 
-  if (!owned) {
+  if (!hasAccess) {
     const priceLabel = book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : '';
+    const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
     return (
       <div className="reader-page">
         <header className="reader-bar">
           <div className="container-sketch reader-bar__inner">
-            <Link to="/my-books" className="reader-bar__back">
+            <Link
+              to={isSignedIn ? '/my-books' : `/books/${book.slug}`}
+              className="reader-bar__back"
+            >
               <IconArrowLeft size={18} />
-              <span>My Books</span>
+              <span>{isSignedIn ? 'My Books' : 'Back to book'}</span>
             </Link>
             <span className="reader-bar__title">{book.title}</span>
             <span aria-hidden="true" className="reader-bar__spacer" />
@@ -423,31 +443,53 @@ export const ReaderPage: React.FC = () => {
         </header>
         <main id="main-content" className="app-main container-sketch reader-guard">
           <div className="reader-locked-card">
-            <img
-              src="/art/motif-brass-lock.webp"
-              alt="Brass padlock"
-              className="reader-locked-card__lock"
-            />
-            <h1>This story is locked</h1>
-            <p>
-              Unlock <strong>{book.title}</strong> to read all {book.totalPages} illustrated pages, or try the free sample preview first.
-            </p>
-            <div className="reader-locked-card__actions">
-              {book.availability === 'available' ? (
-                <>
-                  <InkButton to={`/checkout/${book.slug}`} variant="primary">
-                    Buy Complete Book {priceLabel}
+            {freeMode ? (
+              <>
+                <span className="price-badge price-badge--free price-badge--inline">
+                  FREE TO READ
+                </span>
+                <h1>Continue reading for free</h1>
+                <p>
+                  Sign in with a free Chitrayan account to unlock all {book.totalPages} illustrated pages of <strong>{book.title}</strong> and save your progress.
+                </p>
+                <div className="reader-locked-card__actions">
+                  <InkButton to={`/sign-in?returnTo=${returnTo}`} variant="primary">
+                    Sign in to Continue
                   </InkButton>
                   <InkButton to={`/books/${book.slug}/preview?page=1`} variant="outline">
                     Free Preview (Pages 1–{book.samplePageCount || 3})
                   </InkButton>
-                </>
-              ) : (
-                <InkButton to={`/books/${book.slug}`} variant="outline">
-                  Back to book
-                </InkButton>
-              )}
-            </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <img
+                  src="/art/motif-brass-lock.webp"
+                  alt="Brass padlock"
+                  className="reader-locked-card__lock"
+                />
+                <h1>This story is locked</h1>
+                <p>
+                  Unlock <strong>{book.title}</strong> to read all {book.totalPages} illustrated pages, or try the free sample preview first.
+                </p>
+                <div className="reader-locked-card__actions">
+                  {book.availability === 'available' ? (
+                    <>
+                      <InkButton to={`/checkout/${book.slug}`} variant="primary">
+                        Buy Complete Book {priceLabel}
+                      </InkButton>
+                      <InkButton to={`/books/${book.slug}/preview?page=1`} variant="outline">
+                        Free Preview (Pages 1–{book.samplePageCount || 3})
+                      </InkButton>
+                    </>
+                  ) : (
+                    <InkButton to={`/books/${book.slug}`} variant="outline">
+                      Back to book
+                    </InkButton>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </main>
       </div>
@@ -511,6 +553,9 @@ export const ReaderPage: React.FC = () => {
               {book.hindiTitle ? `${book.hindiTitle} · ${book.title}` : book.title}
             </span>
             <div className="reader-bar__progress-row">
+              {freeMode && !owned && (
+                <span className="reader-bar__free-pill">FREE TO READ</span>
+              )}
               <span className="reader-bar__pct">
                 {currentPage}/{totalPages} · {progressPct}%
               </span>

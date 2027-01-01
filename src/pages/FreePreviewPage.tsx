@@ -25,7 +25,15 @@ import './FreePreviewPage.css';
 export const FreePreviewPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { getBookBySlug, isBookOwned, getReadingProgress } = useStore();
+  const {
+    getBookBySlug,
+    isBookOwned,
+    isBookFreeToRead,
+    isBookInLibrary,
+    canReadBookNow,
+    isSignedIn,
+    getReadingProgress,
+  } = useStore();
   const book = getBookBySlug(slug);
   const touchStartX = useRef<number | null>(null);
   const [largeText, setLargeText] = useState(false);
@@ -136,7 +144,10 @@ export const FreePreviewPage: React.FC = () => {
 
   const pageData = samplePages[currentPage - 1];
   const isLastSample = currentPage === maxSamplePage;
+  const freeMode = isBookFreeToRead(book);
   const owned = isBookOwned(book.slug);
+  const inLibrary = isBookInLibrary(book.slug);
+  const canRead = canReadBookNow(book);
   const progress = getReadingProgress(book.slug);
   const priceLabel =
     book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : '';
@@ -165,7 +176,9 @@ export const FreePreviewPage: React.FC = () => {
         <div className="container-sketch preview-wrap">
           {outOfRangeNotice && (
             <div className="preview-limit-banner" role="status">
-              Free preview includes sample pages 1–{maxSamplePage} only. Purchase the eBook to read pages {maxSamplePage + 1}–{book.totalPages}.
+              {freeMode
+                ? `Free preview includes sample pages 1–${maxSamplePage}. Sign in free to read pages ${maxSamplePage + 1}–${book.totalPages}.`
+                : `Free preview includes sample pages 1–${maxSamplePage} only. Purchase the eBook to read pages ${maxSamplePage + 1}–${book.totalPages}.`}
             </div>
           )}
 
@@ -252,19 +265,71 @@ export const FreePreviewPage: React.FC = () => {
 
               {isLastSample ? (
                 <div className="preview-lock-panel">
-                  <img
-                    src="/art/motif-brass-lock.webp"
-                    alt="Gilded brass lotus padlock"
-                    className="preview-lock-panel__img"
-                  />
-                  <h2 className="preview-lock-panel__title">Continue the story</h2>
+                  {freeMode ? (
+                    <span className="price-badge price-badge--free price-badge--inline">
+                      FREE TO READ
+                    </span>
+                  ) : (
+                    <img
+                      src="/art/motif-brass-lock.webp"
+                      alt="Gilded brass lotus padlock"
+                      className="preview-lock-panel__img"
+                    />
+                  )}
+                  <h2 className="preview-lock-panel__title">
+                    {freeMode ? 'Continue reading for free' : 'Continue the story'}
+                  </h2>
                   <LotusDivider className="preview-lock-panel__divider" />
                   <p className="preview-lock-panel__read-count">
-                    {maxSamplePage} of {book.totalPages} pages free preview
+                    {freeMode
+                      ? isSignedIn && canRead
+                        ? `Enjoy all ${book.totalPages} illustrated pages completely free`
+                        : `Create a free account to read pages ${maxSamplePage + 1}–${book.totalPages} at no cost`
+                      : `${maxSamplePage} of ${book.totalPages} pages free preview`}
                   </p>
 
                   <div className="preview-lock-panel__actions">
-                    {owned ? (
+                    {freeMode ? (
+                      isSignedIn && canRead ? (
+                        <InkButton
+                          to={`/read/${book.slug}?page=${
+                            inLibrary && progress.lastPage > maxSamplePage
+                              ? progress.lastPage
+                              : maxSamplePage + 1
+                          }`}
+                          variant="primary"
+                          size="lg"
+                          fullWidth
+                        >
+                          {inLibrary && progress.lastPage > maxSamplePage
+                            ? 'Continue Reading'
+                            : 'Start Reading'}
+                        </InkButton>
+                      ) : (
+                        <>
+                          <InkButton
+                            to={`/sign-in?returnTo=${encodeURIComponent(
+                              `/read/${book.slug}?page=${maxSamplePage + 1}`,
+                            )}`}
+                            variant="primary"
+                            size="lg"
+                            fullWidth
+                          >
+                            Sign in to Continue
+                          </InkButton>
+                          <InkButton
+                            to={`/sign-in?mode=signup&returnTo=${encodeURIComponent(
+                              `/read/${book.slug}?page=${maxSamplePage + 1}`,
+                            )}`}
+                            variant="outline"
+                            size="md"
+                            fullWidth
+                          >
+                            Create Free Account
+                          </InkButton>
+                        </>
+                      )
+                    ) : owned ? (
                       <InkButton
                         to={`/read/${book.slug}?page=${progress.lastPage}`}
                         variant="primary"
@@ -292,7 +357,11 @@ export const FreePreviewPage: React.FC = () => {
                       Back to book
                     </InkButton>
                   </div>
-                  <span className="preview-demo-pill">Free sample · Pages 1–{maxSamplePage}</span>
+                  <span className="preview-demo-pill">
+                    {freeMode
+                      ? `Free sample · Pages 1–${maxSamplePage} open to all`
+                      : `Free sample · Pages 1–${maxSamplePage}`}
+                  </span>
                 </div>
               ) : (
                 <article

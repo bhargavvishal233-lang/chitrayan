@@ -180,6 +180,17 @@
   font-weight: 700;
 }
 
+.reader-bar__free-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid #c96a1c;
+  background: rgba(244, 180, 74, 0.22);
+  color: #8f390e;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
 .reader-bar__track {
   height: 3px;
   width: 100%;

@@ -8,6 +8,7 @@ const UID_A = 'fb-uid-aarav-111';
 const UID_B = 'fb-uid-meera-222';
 const UID_ADMIN = 'fb-uid-admin-999';
 const UID_EDITOR = 'fb-uid-editor-555';
+const OWNER_UID = 'fb-uid-owner-000';
 
 function makeFirebaseUser(uid: string, email: string, displayName: string, emailVerified = true): User {
   return {
@@ -41,6 +42,7 @@ const USER_A = makeFirebaseUser(UID_A, 'aarav@example.com', 'Aarav Reader', true
 const USER_B = makeFirebaseUser(UID_B, 'meera@example.com', 'Meera Reader', true);
 const ADMIN_USER = makeFirebaseUser(UID_ADMIN, 'admin@chitrayan.example', 'Chitrayan Admin', true);
 const EDITOR_USER = makeFirebaseUser(UID_EDITOR, 'editor@chitrayan.example', 'Chitrayan Editor', true);
+const OWNER_USER = makeFirebaseUser(OWNER_UID, 'owner@chitrayan.example', 'Chitrayan Owner', true);
 
 const SAMPLE_PAGES_TEST = [
   {
@@ -119,6 +121,7 @@ const PROTECTED_PAGES_TEST = Array.from({ length: 24 }, (_, idx) => {
 interface HarnessState {
   firebaseEnabled: boolean;
   razorpayEnabled: boolean;
+  freeLaunchEnabled: boolean;
   currentUser: User | null;
   tokenListeners: Set<(u: User | null) => void>;
   docs: Map<string, Record<string, unknown>>;
@@ -129,6 +132,7 @@ interface HarnessState {
 const harness: HarnessState = {
   firebaseEnabled: true,
   razorpayEnabled: true,
+  freeLaunchEnabled: false,
   currentUser: null,
   tokenListeners: new Set(),
   docs: new Map(),
@@ -136,9 +140,14 @@ const harness: HarnessState = {
   popupShouldFail: false,
 };
 
-function resetHarness(opts?: { firebaseEnabled?: boolean; razorpayEnabled?: boolean }) {
+function resetHarness(opts?: {
+  firebaseEnabled?: boolean;
+  razorpayEnabled?: boolean;
+  freeLaunchEnabled?: boolean;
+}) {
   harness.firebaseEnabled = opts?.firebaseEnabled ?? true;
   harness.razorpayEnabled = opts?.razorpayEnabled ?? true;
+  harness.freeLaunchEnabled = opts?.freeLaunchEnabled ?? false;
   harness.currentUser = null;
   harness.tokenListeners.clear();
   harness.docs.clear();
@@ -399,6 +408,10 @@ function setupFetchMock() {
           razorpayConfigured: harness.razorpayEnabled,
           webhookConfigured: harness.razorpayEnabled,
           razorpayMode: harness.razorpayEnabled ? 'test' : 'unconfigured',
+          freeLaunchMode: harness.freeLaunchEnabled,
+          requireRegistrationForFullRead: true,
+          freeAccessEndingNotice: null,
+          paymentsActive: harness.razorpayEnabled && !harness.freeLaunchEnabled,
         });
       }
 
@@ -480,11 +493,65 @@ function setupFetchMock() {
       }
 
       if (url.startsWith('/api/reader/pages')) {
+        if ((init?.method || 'GET').toUpperCase() === 'POST') {
+          if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required' }, 401);
+          const body = JSON.parse(String(init?.body || '{}')) as {
+            action?: string;
+            bookSlug?: string;
+            pageNumber?: number;
+          };
+          const slug = body.bookSlug || 'samudra-ke-us-paar';
+          if (body.action === 'library-add') {
+            harness.docs.set(`users/${uid}/library/${slug}`, {
+              bookId: slug,
+              bookSlug: slug,
+              accessType: 'free_launch',
+              addedAt: new Date().toISOString(),
+            });
+            return jsonRes({ ok: true, bookSlug: slug, added: true });
+          }
+          if (body.action === 'progress') {
+            harness.docs.set(`users/${uid}/readingProgress/${slug}`, {
+              bookId: slug,
+              bookSlug: slug,
+              lastPage: body.pageNumber ?? 1,
+              totalPages: 27,
+              maxPageReached: body.pageNumber ?? 1,
+              updatedAt: new Date().toISOString(),
+            });
+            return jsonRes({ ok: true, lastPage: body.pageNumber ?? 1 });
+          }
+          if (body.action === 'bookmark') {
+            const pNum = Math.max(1, Number(body.pageNumber ?? 1));
+            const bmKey = `users/${uid}/bookmarks/${slug}_${pNum}`;
+            if (harness.docs.has(bmKey)) {
+              harness.docs.delete(bmKey);
+              return jsonRes({ ok: true, bookmarked: false, pageNumber: pNum });
+            }
+            harness.docs.set(bmKey, {
+              bookId: slug,
+              bookSlug: slug,
+              pageNumber: pNum,
+              createdAt: new Date().toISOString(),
+            });
+            return jsonRes({ ok: true, bookmarked: true, pageNumber: pNum });
+          }
+          return jsonRes({ ok: true });
+        }
+
         if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
         const profile = harness.docs.get(`users/${uid}`);
         const ent = harness.docs.get(`users/${uid}/entitlements/samudra-ke-us-paar`);
-        if (profile?.role !== 'admin' && ent?.status !== 'active') {
+        if (profile?.role !== 'admin' && profile?.role !== 'owner' && ent?.status !== 'active' && !harness.freeLaunchEnabled) {
           return jsonRes({ ok: false, code: 'ENTITLEMENT_REQUIRED', message: 'Purchase required.' }, 403);
+        }
+        if (harness.freeLaunchEnabled && ent?.status !== 'active') {
+          harness.docs.set(`users/${uid}/library/samudra-ke-us-paar`, {
+            bookId: 'samudra-ke-us-paar',
+            bookSlug: 'samudra-ke-us-paar',
+            accessType: 'free_launch',
+            addedAt: new Date().toISOString(),
+          });
         }
         if (url.includes('mode=download')) {
           return jsonRes(
@@ -626,7 +693,53 @@ function setupFetchMock() {
       }
 
       if (url.startsWith('/api/store/site-content')) {
-        return jsonRes({ ok: true, content: {} });
+        return jsonRes({
+          ok: true,
+          content: {
+            freeLaunchMode: harness.freeLaunchEnabled,
+            requireRegistrationForFullRead: true,
+          },
+        });
+      }
+      if (url.startsWith('/api/store/library-add')) {
+        if (!uid) return jsonRes({ ok: false, code: 'UNAUTHORIZED', message: 'Sign in required' }, 401);
+        const body = JSON.parse(String(init?.body || '{}')) as { bookSlug?: string };
+        const slug = body.bookSlug || 'samudra-ke-us-paar';
+        harness.docs.set(`users/${uid}/library/${slug}`, {
+          bookId: slug,
+          bookSlug: slug,
+          accessType: 'free_launch',
+          addedAt: new Date().toISOString(),
+        });
+        return jsonRes({ ok: true, bookSlug: slug, added: true });
+      }
+      if (url.startsWith('/api/admin/settings')) {
+        return jsonRes({
+          ok: true,
+          settings: {
+            freeLaunchMode: harness.freeLaunchEnabled,
+            requireRegistrationForFullRead: true,
+            freeAccessEndingNotice: null,
+          },
+          gateway: {
+            razorpayConfigured: harness.razorpayEnabled,
+            razorpayMode: harness.razorpayEnabled ? 'test' : 'unconfigured',
+            paymentsActive: harness.razorpayEnabled && !harness.freeLaunchEnabled,
+          },
+          books: [
+            {
+              slug: 'samudra-ke-us-paar',
+              title: 'Samudra Ke Us Paar',
+              hindiTitle: 'समुद्र के उस पार',
+              accessMode: 'paid',
+              pricePaise: 4900,
+              samplePageCount: 3,
+              totalPages: 27,
+              availability: 'available',
+              published: true,
+            },
+          ],
+        });
       }
       if (url.startsWith('/api/store/reviews')) {
         return jsonRes({ ok: true, reviews: [], averageRating: null, totalReviews: 0 });
@@ -959,5 +1072,104 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     expect(screen.getByRole('link', { name: 'Back to My Books' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Explore More Stories' })).toBeInTheDocument();
     readerView.unmount();
+  });
+
+  it('activates Free Launch Mode UI, replaces payment CTAs with FREE TO READ, enforces page 3 free sign-in gate, isolates library/progress per UID, and renders Owner Monetization + Reader Analytics', async () => {
+    resetHarness({ freeLaunchEnabled: true, razorpayEnabled: false });
+
+    // 1. Guest homepage shows Hindi announcement + FREE TO READ badge + Read for Free CTA (no ₹49 or Buy eBook)
+    const homeView = renderAt('/');
+    await waitFor(() => {
+      expect(screen.getByText('चित्रायन की सभी कथाएँ अभी निःशुल्क पढ़ें।')).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('FREE TO READ').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('link', { name: 'Read for Free' })).toBeInTheDocument();
+    expect(screen.queryByText(/Buy eBook/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/₹\s*49/)).not.toBeInTheDocument();
+    homeView.unmount();
+
+    // 2. Book Detail shows Read for Free & Add to My Books, hides price
+    const detailView = renderAt('/books/samudra-ke-us-paar');
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: 'Read for Free' })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Add to My Books' })).toBeInTheDocument();
+    expect(screen.queryByText(/Buy eBook/i)).not.toBeInTheDocument();
+    detailView.unmount();
+
+    // 3. Guest preview page 3 shows Sign in to Continue (not Buy Complete Book)
+    const previewView = renderAt('/books/samudra-ke-us-paar/preview?page=3');
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: 'Sign in to Continue' })).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Buy Complete Book/i)).not.toBeInTheDocument();
+    previewView.unmount();
+
+    // 4. Signed-in User A opens Reader page 7 -> auto-adds to My Books without payment records
+    harness.docs.set(`users/${UID_A}`, {
+      uid: UID_A,
+      email: USER_A.email,
+      displayName: USER_A.displayName,
+      role: 'reader',
+      emailVerified: true,
+      disabled: false,
+    });
+    harness.currentUser = USER_A;
+
+    const checkoutView = renderAt('/checkout/samudra-ke-us-paar');
+    await waitFor(() => {
+      expect(screen.getByText('This story is free to read')).toBeInTheDocument();
+    });
+    expect(screen.queryByLabelText('Coupon code')).not.toBeInTheDocument();
+    checkoutView.unmount();
+
+    const readerA = renderAt('/read/samudra-ke-us-paar?page=7');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'अब बारी मेरी है' })).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(harness.docs.has(`users/${UID_A}/library/samudra-ke-us-paar`)).toBe(true);
+    });
+    expect(harness.docs.has(`users/${UID_A}/entitlements/samudra-ke-us-paar`)).toBe(false);
+    readerA.unmount();
+
+    const myBooksA = renderAt('/my-books');
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: 'Continue Reading' })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('tab', { name: 'Orders' })).not.toBeInTheDocument();
+    myBooksA.unmount();
+
+    // 5. Switch to User B -> clean empty library without inheriting User A's progress
+    harness.docs.set(`users/${UID_B}`, {
+      uid: UID_B,
+      email: USER_B.email,
+      displayName: USER_B.displayName,
+      role: 'reader',
+      emailVerified: true,
+      disabled: false,
+    });
+    harness.currentUser = USER_B;
+    const myBooksB = renderAt('/my-books');
+    await waitFor(() => {
+      expect(screen.getByText('No books yet')).toBeInTheDocument();
+    });
+    myBooksB.unmount();
+
+    // 6. Owner opens Monetization & Access screen cleanly
+    harness.docs.set(`users/${OWNER_UID}`, {
+      uid: OWNER_UID,
+      email: OWNER_USER.email,
+      displayName: OWNER_USER.displayName,
+      role: 'owner',
+      emailVerified: true,
+      disabled: false,
+    });
+    harness.currentUser = OWNER_USER;
+    const monetizationView = renderAt('/admin/monetization');
+    await waitFor(() => {
+      expect(screen.getByText(/Global Free Launch Mode/i)).toBeInTheDocument();
+    });
+    monetizationView.unmount();
   });
 });

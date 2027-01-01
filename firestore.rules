@@ -32,6 +32,10 @@ service cloud.firestore {
     //   - revokedAt: string | null
     //   - revokeReason: string | null
     //
+    // Subcollection: users/{uid}/library
+    // Document ID: {bookId}
+    // Fields (Admin SDK write-only; readable by owner uid or admin; separate from paid entitlements)
+    //
     // Subcollection: users/{uid}/wishlist
     // Document ID: {bookId}
     // Fields:
@@ -47,6 +51,10 @@ service cloud.firestore {
     //   - lastPage: int (required, 1 <= lastPage <= totalPages)
     //   - totalPages: int (required, 1 <= totalPages <= 200)
     //   - completedAt: string | null (optional, null or ISO-8601 string 1..64 chars)
+    //   - maxPageReached: int (optional, 1 <= maxPageReached <= totalPages)
+    //   - readingSeconds: int (optional, 0 <= readingSeconds <= 864000)
+    //   - sessionsCount: int (optional, 1 <= sessionsCount <= 100000)
+    //   - lastReadDate: string (optional, <= 32 chars)
     //   - updatedAt: string (required ISO-8601 string, 1..64 chars)
     //
     // Subcollection: users/{uid}/bookmarks
@@ -59,7 +67,7 @@ service cloud.firestore {
     //
     // Collection: books
     // Document ID: {bookId} (Admin SDK write-only; public read when published == true; staff read all)
-    // Fields: published (bool), samplePageCount (int), totalPages (int), pricePaise (int|null), etc.
+    // Fields: published (bool), availability (string), accessMode (string), samplePageCount (int), totalPages (int), pricePaise (int|null), etc.
     //
     // Subcollection: books/{bookId}/previewPages
     // Document ID: {pageId} (Admin SDK write-only; public read when parent published == true & pageNumber <= samplePageCount; staff read all)
@@ -215,6 +223,43 @@ service cloud.firestore {
         );
     }
 
+    function isFreeLaunchSettingsData(settingsData) {
+      return settingsData is map &&
+        'freeLaunchMode' in settingsData &&
+        settingsData.freeLaunchMode == true;
+    }
+
+    function isFreeLaunchModeEnabled() {
+      return exists(/databases/$(database)/documents/siteContent/settings) &&
+        isFreeLaunchSettingsData(
+          get(/databases/$(database)/documents/siteContent/settings).data
+        );
+    }
+
+    function isFreeReadBookData(bookData) {
+      return bookData is map &&
+        'published' in bookData &&
+        bookData.published == true &&
+        'availability' in bookData &&
+        bookData.availability == 'available' &&
+        (
+          ('accessMode' in bookData && bookData.accessMode == 'free') ||
+          isFreeLaunchModeEnabled()
+        );
+    }
+
+    function hasFreeReadAccess(bookId) {
+      return isValidBookId(bookId) &&
+        exists(/databases/$(database)/documents/books/$(bookId)) &&
+        isFreeReadBookData(
+          get(/databases/$(database)/documents/books/$(bookId)).data
+        );
+    }
+
+    function canReadOrTrackBook(uid, bookId) {
+      return hasActiveEntitlement(uid, bookId) || hasFreeReadAccess(bookId);
+    }
+
     // ===============================================================
     // Domain Validators (Called in both create and update)
     // ===============================================================
@@ -294,6 +339,10 @@ service cloud.firestore {
         'lastPage',
         'totalPages',
         'completedAt',
+        'maxPageReached',
+        'readingSeconds',
+        'sessionsCount',
+        'lastReadDate',
         'updatedAt'
       ];
       let requiredKeys = [
@@ -319,6 +368,21 @@ service cloud.firestore {
         (!('completedAt' in data) ||
          data.completedAt == null ||
          isValidIsoTimestampString(data.completedAt)) &&
+        (!('maxPageReached' in data) ||
+         (data.maxPageReached is int &&
+          data.maxPageReached >= 1 &&
+          data.maxPageReached <= data.totalPages)) &&
+        (!('readingSeconds' in data) ||
+         (data.readingSeconds is int &&
+          data.readingSeconds >= 0 &&
+          data.readingSeconds <= 864000)) &&
+        (!('sessionsCount' in data) ||
+         (data.sessionsCount is int &&
+          data.sessionsCount >= 1 &&
+          data.sessionsCount <= 100000)) &&
+        (!('lastReadDate' in data) ||
+         (data.lastReadDate is string &&
+          data.lastReadDate.size() <= 32)) &&
         isValidIsoTimestampString(data.updatedAt);
     }
 
@@ -375,6 +439,12 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Server-managed reader library records (separate from paid purchase entitlements)
+      match /library/{bookId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow write: if false;
+      }
+
       // Reader wishlist items
       match /wishlist/{bookId} {
         allow read: if isOwner(uid);
@@ -385,28 +455,28 @@ service cloud.firestore {
         allow delete: if isOwner(uid);
       }
 
-      // Entitled reader page progress
+      // Entitled or free-access reader page progress
       match /readingProgress/{bookId} {
         allow read: if isOwner(uid) || isAdmin();
         allow create: if isOwner(uid) &&
           isNotDisabledUser(uid) &&
-          hasActiveEntitlement(uid, bookId) &&
+          canReadOrTrackBook(uid, bookId) &&
           isValidReadingProgress(request.resource.data, bookId);
         allow update: if isOwner(uid) &&
           isNotDisabledUser(uid) &&
-          hasActiveEntitlement(uid, bookId) &&
+          canReadOrTrackBook(uid, bookId) &&
           isValidReadingProgress(request.resource.data, bookId) &&
           request.resource.data.bookId == resource.data.bookId;
         allow delete: if false;
       }
 
-      // Entitled reader page bookmarks
+      // Entitled or free-access reader page bookmarks
       match /bookmarks/{bookmarkId} {
         allow read: if isOwner(uid) || isAdmin();
         allow create: if isOwner(uid) &&
           isNotDisabledUser(uid) &&
           isValidBookmark(request.resource.data, bookmarkId) &&
-          hasActiveEntitlement(uid, request.resource.data.bookId);
+          canReadOrTrackBook(uid, request.resource.data.bookId);
         allow update: if false;
         allow delete: if isOwner(uid);
       }
