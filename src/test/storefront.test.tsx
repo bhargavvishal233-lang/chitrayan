@@ -880,7 +880,12 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'अब बारी मेरी है' })).toBeInTheDocument();
     });
-    expect(harness.docs.get(`users/${UID_A}/readingProgress/samudra-ke-us-paar`)?.lastPage).toBe(7);
+    await waitFor(
+      () => {
+        expect(harness.docs.get(`users/${UID_A}/readingProgress/samudra-ke-us-paar`)?.lastPage).toBe(7);
+      },
+      { timeout: 1500 },
+    );
     expect(harness.docs.has(`users/${UID_A}/bookmarks/samudra-ke-us-paar_6`)).toBe(true);
     aSign.unmount();
 

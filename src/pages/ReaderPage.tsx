@@ -7,10 +7,12 @@ import { useStore } from '../state/storeContext';
 import { formatInrFromPaise } from '../utils/currency';
 import {
   type FontScaleLevel,
+  type ReaderAnimationMode,
   loadReaderPrefs,
   playPageTurnSound,
   saveReaderPrefs,
 } from '../utils/readerSound';
+import { scheduleAdjacentPreload } from '../utils/readerPreloader';
 import { PageControls } from '../components/PageControls';
 import { EmptyState } from '../components/EmptyState';
 import { InkButton } from '../components/InkButton';
@@ -72,11 +74,22 @@ export const ReaderPage: React.FC = () => {
   const initialPrefs = useMemo(() => loadReaderPrefs(), []);
   const [fontScale, setFontScale] = useState<FontScaleLevel>(initialPrefs.fontScale);
   const [soundMuted, setSoundMuted] = useState<boolean>(initialPrefs.soundMuted);
+  const [animationMode, setAnimationMode] = useState<ReaderAnimationMode>(
+    initialPrefs.animationMode,
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
-  const [curlKey, setCurlKey] = useState(0);
   const [turnDirection, setTurnDirection] = useState<'open' | 'next' | 'prev'>('open');
+  const [slideAnimClass, setSlideAnimClass] = useState<string>('');
+  const [activeTurn, setActiveTurn] = useState<{
+    id: number;
+    mode: 'flip' | 'slide';
+    direction: 'next' | 'prev';
+    fromPage: ReaderPageItem;
+    toPage: ReaderPageItem;
+  } | null>(null);
   const [showCompletion, setShowCompletion] = useState(false);
 
   const [rating, setRating] = useState(5);
@@ -85,17 +98,40 @@ export const ReaderPage: React.FC = () => {
   const [reviewSubmitted, setReviewSubmitted] = useState(false);
 
   const readerRootRef = useRef<HTMLDivElement>(null);
+  const bindingRef = useRef<HTMLDivElement>(null);
   const chaptersToggleRef = useRef<HTMLButtonElement>(null);
+  const settingsWrapRef = useRef<HTMLDivElement>(null);
   const chapterBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const textScrollRef = useRef<HTMLDivElement>(null);
-  const touchStartX = useRef<number | null>(null);
+  const touchGestureRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    lastDx: number;
+    axis: 'none' | 'horizontal' | 'vertical';
+  } | null>(null);
+  const turnTimerRef = useRef<number | null>(null);
+  const turnIdRef = useRef(0);
   const pageEnteredAtRef = useRef<number>(Date.now());
   const lastTrackedKeyRef = useRef<string | null>(null);
   const completionTrackedSlugRef = useRef<string | null>(null);
+  const pendingProgressRef = useRef<{ slug: string; page: number; seconds: number } | null>(null);
+  const progressFlushTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    saveReaderPrefs({ fontScale, soundMuted });
-  }, [fontScale, soundMuted]);
+    saveReaderPrefs({ fontScale, soundMuted, animationMode });
+  }, [fontScale, soundMuted, animationMode]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (settingsWrapRef.current && !settingsWrapRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [settingsOpen]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -178,6 +214,47 @@ export const ReaderPage: React.FC = () => {
     noIndex: true,
   });
 
+  const flushPendingProgress = useCallback(() => {
+    if (progressFlushTimerRef.current !== null) {
+      window.clearTimeout(progressFlushTimerRef.current);
+      progressFlushTimerRef.current = null;
+    }
+    const pending = pendingProgressRef.current;
+    if (!pending) return;
+    pendingProgressRef.current = null;
+    void setLastReadPage(pending.slug, pending.page, pending.seconds);
+  }, [setLastReadPage]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPendingProgress();
+    };
+    const onPageHide = () => flushPendingProgress();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      flushPendingProgress();
+      if (turnTimerRef.current !== null) {
+        window.clearTimeout(turnTimerRef.current);
+      }
+    };
+  }, [flushPendingProgress]);
+
+  // Smart adjacent page preloading & HTMLImageElement.decode()
+  useEffect(() => {
+    if (!book || !hasAccess || allPages.length === 0) return;
+    const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 860;
+    return scheduleAdjacentPreload({
+      scopeKey: `${userId || 'guest'}:${book.slug}`,
+      pages: allPages,
+      currentPage,
+      direction: turnDirection,
+      isMobile: isMobileViewport,
+    });
+  }, [book, hasAccess, allPages, currentPage, turnDirection, userId]);
+
   useEffect(() => {
     if (!authReady || !book || !hasAccess || pagesError || allPages.length === 0) {
       return;
@@ -191,7 +268,16 @@ export const ReaderPage: React.FC = () => {
             : 0;
         pageEnteredAtRef.current = Date.now();
         lastTrackedKeyRef.current = trackKey;
-        void setLastReadPage(book.slug, currentPage, elapsedSec);
+        const prevPending = pendingProgressRef.current;
+        pendingProgressRef.current = {
+          slug: book.slug,
+          page: currentPage,
+          seconds: (prevPending?.slug === book.slug ? prevPending.seconds : 0) + elapsedSec,
+        };
+        if (progressFlushTimerRef.current !== null) {
+          window.clearTimeout(progressFlushTimerRef.current);
+        }
+        progressFlushTimerRef.current = window.setTimeout(flushPendingProgress, 650);
       }
     }
     if (currentPage >= totalPages && completionTrackedSlugRef.current !== book.slug) {
@@ -212,7 +298,7 @@ export const ReaderPage: React.FC = () => {
     totalPages,
     searchParams,
     setSearchParams,
-    setLastReadPage,
+    flushPendingProgress,
   ]);
 
   useEffect(() => {
@@ -221,26 +307,80 @@ export const ReaderPage: React.FC = () => {
     }
   }, [currentPage, showCompletion]);
 
+  const resolveEffectiveAnimation = useCallback((): ReaderAnimationMode => {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    ) {
+      return 'instant';
+    }
+    if (animationMode === 'flip' && typeof window !== 'undefined' && window.innerWidth < 860) {
+      return 'slide';
+    }
+    return animationMode;
+  }, [animationMode]);
+
   const goToPage = useCallback(
     (nextPage: number) => {
       const clamped = Math.max(1, Math.min(totalPages, nextPage));
       setShowCompletion(false);
       if (clamped !== currentPage) {
-        setTurnDirection(clamped > currentPage ? 'next' : 'prev');
-        setCurlKey((k) => k + 1);
+        const dir: 'next' | 'prev' = clamped > currentPage ? 'next' : 'prev';
+        setTurnDirection(dir);
         playPageTurnSound(soundMuted);
+
+        if (turnTimerRef.current !== null) {
+          window.clearTimeout(turnTimerRef.current);
+          turnTimerRef.current = null;
+        }
+
+        const effectiveMode = resolveEffectiveAnimation();
+        const fromItem =
+          allPages.find((p) => p.pageNumber === currentPage) ?? allPages[currentPage - 1];
+        const toItem = allPages.find((p) => p.pageNumber === clamped) ?? allPages[clamped - 1];
+
+        if (effectiveMode === 'flip' && fromItem && toItem) {
+          turnIdRef.current += 1;
+          setSlideAnimClass('');
+          setActiveTurn({
+            id: turnIdRef.current,
+            mode: 'flip',
+            direction: dir,
+            fromPage: fromItem,
+            toPage: toItem,
+          });
+          turnTimerRef.current = window.setTimeout(() => {
+            setActiveTurn(null);
+            turnTimerRef.current = null;
+          }, 410);
+        } else if (effectiveMode === 'slide') {
+          setActiveTurn(null);
+          setSlideAnimClass('');
+          window.requestAnimationFrame(() => {
+            setSlideAnimClass(`book-spread--slide-${dir}`);
+          });
+          turnTimerRef.current = window.setTimeout(() => {
+            setSlideAnimClass('');
+            turnTimerRef.current = null;
+          }, 280);
+        } else {
+          setActiveTurn(null);
+          setSlideAnimClass('');
+        }
+
         setSearchParams({ page: String(clamped) }, { replace: false });
       }
     },
-    [currentPage, totalPages, soundMuted, setSearchParams],
+    [currentPage, totalPages, soundMuted, allPages, resolveEffectiveAnimation, setSearchParams],
   );
 
   const handleStartOver = useCallback(() => {
     if (!book) return;
     setChaptersOpen(false);
     setShowCompletion(false);
+    setActiveTurn(null);
+    setSlideAnimClass('');
     setTurnDirection('open');
-    setCurlKey((k) => k + 1);
     playPageTurnSound(soundMuted);
     setSearchParams({ page: '1' }, { replace: false });
     void resetReadingProgress(book.slug);
@@ -527,19 +667,19 @@ export const ReaderPage: React.FC = () => {
   const currentChapter =
     effectiveChapters.find((ch) => currentPage >= ch.startPage && currentPage <= ch.endPage) ??
     effectiveChapters[0];
-  const runningSection =
-    pageContent?.sectionLabel || currentChapter?.hindiTitle || book.hindiTitle || book.title;
   const displayCredit =
     editionCredit || book.credit || 'रामायण का रचनात्मक पुनर्कथन · एआई की सहायता से बने चित्र';
 
   return (
     <div ref={readerRootRef} className="reader-page reader--book-open">
-      {/* Subtle floating golden dust particles — gracefully disabled under prefers-reduced-motion */}
-      <div className="reader-dust-layer" aria-hidden="true">
-        {DUST_PARTICLES.map((idx) => (
-          <span key={idx} className={`reader-dust-mote reader-dust-mote--${idx}`} />
-        ))}
-      </div>
+      {/* Subtle floating golden dust particles — paused during active flip to preserve 60fps */}
+      {!activeTurn && (
+        <div className="reader-dust-layer" aria-hidden="true">
+          {DUST_PARTICLES.map((idx) => (
+            <span key={idx} className={`reader-dust-mote reader-dust-mote--${idx}`} />
+          ))}
+        </div>
+      )}
 
       <header className="reader-bar">
         <div className="container-sketch reader-bar__inner">
@@ -600,6 +740,85 @@ export const ReaderPage: React.FC = () => {
             >
               <span aria-hidden="true">{soundMuted ? '🔇' : '🔊'}</span>
             </button>
+
+            <div ref={settingsWrapRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className={`reader-bar__icon-btn ${settingsOpen ? 'is-active' : ''}`}
+                aria-expanded={settingsOpen}
+                aria-label="Reader settings"
+                title="Page turn & reading settings"
+                onClick={() => setSettingsOpen((prev) => !prev)}
+              >
+                <span aria-hidden="true">⚙</span>
+              </button>
+
+              {settingsOpen && (
+                <div
+                  className="reader-settings-popover"
+                  role="dialog"
+                  aria-label="Reader preferences"
+                >
+                  <div className="reader-settings-popover__head">
+                    <span>Reader settings</span>
+                    <button
+                      type="button"
+                      className="reader-bar__icon-btn"
+                      aria-label="Close reader settings"
+                      onClick={() => setSettingsOpen(false)}
+                    >
+                      <IconClose size={16} />
+                    </button>
+                  </div>
+
+                  <div className="reader-settings-popover__group">
+                    <span className="reader-settings-popover__label">Page turn animation</span>
+                    <div className="reader-settings-popover__choices">
+                      {(
+                        [
+                          { id: 'flip', label: 'Realistic Flip' },
+                          { id: 'slide', label: 'Smooth Slide' },
+                          { id: 'instant', label: 'Instant' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`reader-settings-chip ${animationMode === opt.id ? 'is-active' : ''}`}
+                          aria-pressed={animationMode === opt.id}
+                          onClick={() => setAnimationMode(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="reader-settings-popover__group">
+                    <span className="reader-settings-popover__label">Hindi text size</span>
+                    <div className="reader-settings-popover__choices">
+                      {(
+                        [
+                          { id: 'normal', label: 'Standard' },
+                          { id: 'large', label: 'Large' },
+                          { id: 'xlarge', label: 'Extra Large' },
+                        ] as const
+                      ).map((sz) => (
+                        <button
+                          key={sz.id}
+                          type="button"
+                          className={`reader-settings-chip ${fontScale === sz.id ? 'is-active' : ''}`}
+                          aria-pressed={fontScale === sz.id}
+                          onClick={() => setFontScale(sz.id)}
+                        >
+                          {sz.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -818,16 +1037,67 @@ export const ReaderPage: React.FC = () => {
         id="main-content"
         className={`app-main container-sketch reader-main reader-font--${fontScale}`}
         onTouchStart={(e) => {
-          touchStartX.current = e.changedTouches[0]?.clientX ?? null;
+          if (showCompletion || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          touchGestureRef.current = {
+            startX: t.clientX,
+            startY: t.clientY,
+            startTime: performance.now(),
+            lastDx: 0,
+            axis: 'none',
+          };
+          if (bindingRef.current) {
+            bindingRef.current.style.transition = 'none';
+          }
+        }}
+        onTouchMove={(e) => {
+          const g = touchGestureRef.current;
+          if (!g || showCompletion || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          const dx = t.clientX - g.startX;
+          const dy = t.clientY - g.startY;
+          if (g.axis === 'none') {
+            if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+              g.axis = 'vertical';
+              return;
+            }
+            if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+              g.axis = 'horizontal';
+            } else {
+              return;
+            }
+          }
+          if (g.axis !== 'horizontal') return;
+          g.lastDx = dx;
+          if (bindingRef.current) {
+            const clamped = Math.max(-140, Math.min(140, dx * 0.45));
+            bindingRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
+          }
         }}
         onTouchEnd={(e) => {
-          if (touchStartX.current === null || showCompletion) return;
-          const deltaX = (e.changedTouches[0]?.clientX ?? 0) - touchStartX.current;
-          touchStartX.current = null;
-          if (deltaX > 55 && currentPage > 1) {
+          const g = touchGestureRef.current;
+          touchGestureRef.current = null;
+          if (bindingRef.current) {
+            bindingRef.current.style.transition = 'transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1)';
+            bindingRef.current.style.transform = 'translate3d(0, 0, 0)';
+          }
+          if (!g || g.axis !== 'horizontal' || showCompletion) return;
+          const deltaX = (e.changedTouches[0]?.clientX ?? g.startX) - g.startX;
+          const elapsed = Math.max(16, performance.now() - g.startTime);
+          const velocity = Math.abs(deltaX) / elapsed;
+          const shouldTurn = Math.abs(deltaX) > 62 || (Math.abs(deltaX) > 28 && velocity > 0.38);
+          if (!shouldTurn) return;
+          if (deltaX > 0 && currentPage > 1) {
             goToPage(currentPage - 1);
-          } else if (deltaX < -55) {
+          } else if (deltaX < 0) {
             handleNextOrFinish();
+          }
+        }}
+        onTouchCancel={() => {
+          touchGestureRef.current = null;
+          if (bindingRef.current) {
+            bindingRef.current.style.transition = 'transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1)';
+            bindingRef.current.style.transform = 'translate3d(0, 0, 0)';
           }
         }}
       >
@@ -905,114 +1175,171 @@ export const ReaderPage: React.FC = () => {
         ) : pagesLoading ? (
           <div className="reader-loading">Loading story pages from private library…</div>
         ) : pageContent ? (
-          <article
-            key={curlKey}
-            className={`book-spread book-spread--turn-${turnDirection}`}
-            aria-label={`Story page ${currentPage} of ${totalPages}`}
-          >
-            <div className="book-spread__binding">
-              <div className="book-spread__page book-spread__page--left">
-                <div className="book-spread__folio-frame">
-                  <div className="book-spread__running-top" lang="hi">
-                    <span>चित्रायन / {book.series || 'रामायण'}</span>
-                    <span>{runningSection}</span>
-                  </div>
+          (() => {
+            const baseLeftPage =
+              activeTurn?.mode === 'flip' && activeTurn.direction === 'next'
+                ? activeTurn.fromPage
+                : pageContent;
+            const baseRightPage =
+              activeTurn?.mode === 'flip' && activeTurn.direction === 'prev'
+                ? activeTurn.fromPage
+                : pageContent;
 
-                  {currentPage === 1 && book.hindiTitle && (
-                    <p lang="hi" className="book-spread__cover-masthead hindi-display">
-                      {book.hindiTitle}
-                    </p>
-                  )}
-
-                  <div className="book-spread__art-stage">
-                    {pageContent.image ? (
-                      <picture key={pageContent.image}>
-                        <source
-                          media="(max-width: 819px)"
-                          srcSet={pageContent.mobileImage ?? pageContent.image}
-                        />
-                        <img
-                          src={pageContent.image}
-                          alt={pageContent.alt}
-                          className="book-spread__art"
-                        />
-                      </picture>
-                    ) : (
-                      <div className="reader-loading">
-                        Protected illustration queued for server delivery (`server-assets/`).
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="book-spread__running-bottom" lang="hi">
-                    <span>{currentChapter?.title || book.title}</span>
-                    <span>{String(currentPage).padStart(2, '0')} / {totalPages}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="book-spread__spine" aria-hidden="true" />
-
-              <div className="book-spread__page book-spread__page--right">
-                <div className="book-spread__folio-frame book-spread__folio-frame--right">
-                  <BotanicalCorner className="book-spread__corner" />
-
-                  <div className="book-spread__top-tools">
-                    <button
-                      type="button"
-                      className={`book-spread__text-toggle ${fontScale !== 'normal' ? 'is-active' : ''}`}
-                      onClick={handleCycleFontScale}
-                    >
-                      {fontScale === 'normal'
-                        ? 'Aa · Standard'
-                        : fontScale === 'large'
-                          ? 'Aa · Large'
-                          : 'Aa · Extra Large'}
-                    </button>
-                    <span className="book-spread__demo-badge" lang="hi">
-                      {runningSection}
-                    </span>
-                  </div>
-
-                  <div ref={textScrollRef} className="book-spread__text-scroll">
-                    <div className="book-spread__text-wrap">
-                      <h1 lang="hi" className="book-spread__hi-title hindi-display">
-                        {pageContent.hindiTitle}
-                      </h1>
-                      <div className="book-spread__swash" aria-hidden="true">
-                        <SaffronSwash variant="wide" />
-                      </div>
-                      <StoryBlocksView
-                        blocks={pageContent.blocks}
-                        hindiText={pageContent.hindiText}
-                        className="book-spread__hi-blocks"
-                      />
+            const renderLeftSheet = (item: ReaderPageItem) => {
+              const pNum = item.pageNumber;
+              const ch =
+                effectiveChapters.find((c) => pNum >= c.startPage && pNum <= c.endPage) ??
+                effectiveChapters[0];
+              const sec = item.sectionLabel || ch?.hindiTitle || book.hindiTitle || book.title;
+              return (
+                <div className="book-spread__page book-spread__page--left">
+                  <div className="book-spread__folio-frame">
+                    <div className="book-spread__running-top" lang="hi">
+                      <span>चित्रायन / {book.series || 'रामायण'}</span>
+                      <span>{sec}</span>
                     </div>
 
-                    {pageContent.vignetteImage && (
-                      <img
-                        src={pageContent.vignetteImage}
-                        alt=""
-                        aria-hidden="true"
-                        className="book-spread__vignette"
-                      />
+                    {pNum === 1 && book.hindiTitle && (
+                      <p lang="hi" className="book-spread__cover-masthead hindi-display">
+                        {book.hindiTitle}
+                      </p>
                     )}
-                  </div>
 
-                  <div className="book-spread__running-bottom book-spread__running-bottom--right" lang="hi">
-                    <span className="book-spread__credit-note">
-                      {currentPage >= totalPages
-                        ? displayCredit
-                        : `${book.hindiTitle || book.title} · ${book.editionLabel || 'भाग 1'}`}
-                    </span>
-                    <span>
-                      {String(currentPage).padStart(2, '0')} / {totalPages}
-                    </span>
+                    <div className="book-spread__art-stage">
+                      {item.image ? (
+                        <picture>
+                          <source
+                            media="(max-width: 819px)"
+                            srcSet={item.mobileImage ?? item.image}
+                          />
+                          <img
+                            src={item.image}
+                            alt={item.alt}
+                            className="book-spread__art"
+                            decoding="async"
+                          />
+                        </picture>
+                      ) : (
+                        <div className="reader-loading">
+                          Protected illustration queued for server delivery (`server-assets/`).
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="book-spread__running-bottom" lang="hi">
+                      <span>{ch?.title || book.title}</span>
+                      <span>{String(pNum).padStart(2, '0')} / {totalPages}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </div>
-          </article>
+              );
+            };
+
+            const renderRightSheet = (item: ReaderPageItem, isInteractive: boolean) => {
+              const pNum = item.pageNumber;
+              const ch =
+                effectiveChapters.find((c) => pNum >= c.startPage && pNum <= c.endPage) ??
+                effectiveChapters[0];
+              const sec = item.sectionLabel || ch?.hindiTitle || book.hindiTitle || book.title;
+              return (
+                <div className="book-spread__page book-spread__page--right">
+                  <div className="book-spread__folio-frame book-spread__folio-frame--right">
+                    <BotanicalCorner className="book-spread__corner" />
+
+                    <div className="book-spread__top-tools">
+                      <button
+                        type="button"
+                        className={`book-spread__text-toggle ${fontScale !== 'normal' ? 'is-active' : ''}`}
+                        onClick={isInteractive ? handleCycleFontScale : undefined}
+                        tabIndex={isInteractive ? 0 : -1}
+                      >
+                        {fontScale === 'normal'
+                          ? 'Aa · Standard'
+                          : fontScale === 'large'
+                            ? 'Aa · Large'
+                            : 'Aa · Extra Large'}
+                      </button>
+                      <span className="book-spread__demo-badge" lang="hi">
+                        {sec}
+                      </span>
+                    </div>
+
+                    <div
+                      ref={isInteractive ? textScrollRef : undefined}
+                      className="book-spread__text-scroll"
+                    >
+                      <div className="book-spread__text-wrap">
+                        <h1 lang="hi" className="book-spread__hi-title hindi-display">
+                          {item.hindiTitle}
+                        </h1>
+                        <div className="book-spread__swash" aria-hidden="true">
+                          <SaffronSwash variant="wide" />
+                        </div>
+                        <StoryBlocksView
+                          blocks={item.blocks}
+                          hindiText={item.hindiText}
+                          className="book-spread__hi-blocks"
+                        />
+                      </div>
+
+                      {item.vignetteImage && (
+                        <img
+                          src={item.vignetteImage}
+                          alt=""
+                          aria-hidden="true"
+                          className="book-spread__vignette"
+                        />
+                      )}
+                    </div>
+
+                    <div className="book-spread__running-bottom book-spread__running-bottom--right" lang="hi">
+                      <span className="book-spread__credit-note">
+                        {pNum >= totalPages
+                          ? displayCredit
+                          : `${book.hindiTitle || book.title} · ${book.editionLabel || 'भाग 1'}`}
+                      </span>
+                      <span>
+                        {String(pNum).padStart(2, '0')} / {totalPages}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            };
+
+            return (
+              <article
+                className={`book-spread ${slideAnimClass}`}
+                aria-label={`Story page ${currentPage} of ${totalPages}`}
+              >
+                <div ref={bindingRef} className="book-spread__binding">
+                  {renderLeftSheet(baseLeftPage)}
+                  <div className="book-spread__spine" aria-hidden="true" />
+                  {renderRightSheet(baseRightPage, true)}
+                </div>
+
+                {activeTurn?.mode === 'flip' && (
+                  <div
+                    key={activeTurn.id}
+                    className={`book-flip-layer book-flip-layer--${activeTurn.direction}`}
+                    aria-hidden="true"
+                  >
+                    <div className="book-flip-sheet book-flip-sheet--left">
+                      {renderLeftSheet(
+                        activeTurn.direction === 'next' ? activeTurn.toPage : activeTurn.fromPage,
+                      )}
+                    </div>
+                    <div className="book-flip-sheet book-flip-sheet--right">
+                      {renderRightSheet(
+                        activeTurn.direction === 'next' ? activeTurn.fromPage : activeTurn.toPage,
+                        false,
+                      )}
+                    </div>
+                  </div>
+                )}
+              </article>
+            );
+          })()
         ) : (
           <div className="reader-loading">Loading story page…</div>
         )}

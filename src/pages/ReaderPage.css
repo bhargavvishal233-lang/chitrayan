@@ -207,6 +207,70 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  position: relative;
+}
+
+.reader-settings-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  width: min(290px, calc(100vw - 24px));
+  padding: 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--color-line);
+  background: #FFF9EE;
+  box-shadow: 0 12px 28px rgba(62, 31, 13, 0.16);
+  display: grid;
+  gap: 12px;
+}
+
+.reader-settings-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--color-ink);
+  border-bottom: 1px solid var(--color-line-soft);
+  padding-bottom: 6px;
+}
+
+.reader-settings-popover__group {
+  display: grid;
+  gap: 6px;
+}
+
+.reader-settings-popover__label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-muted);
+}
+
+.reader-settings-popover__choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.reader-settings-chip {
+  min-height: 36px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1.2px solid var(--color-line-soft);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.reader-settings-chip.is-active {
+  border-color: #C45E18;
+  background: rgba(244, 180, 74, 0.24);
+  color: #6B2A0C;
 }
 
 .reader-bar__icon-btn {
@@ -519,20 +583,15 @@
 
 /* Spread & PDF Double-Hairline Antique Border Design */
 .book-spread {
+  position: relative;
   width: 100%;
   max-width: 1320px;
   margin-inline: auto;
-}
-
-.book-spread--turn-next {
-  animation: pageTurnNext 320ms var(--ease-sketch);
-}
-
-.book-spread--turn-prev {
-  animation: pageTurnPrev 320ms var(--ease-sketch);
+  touch-action: pan-y pinch-zoom;
 }
 
 .book-spread__binding {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr;
   background-color: var(--color-paper-raised);
@@ -540,11 +599,183 @@
   border: 1.5px solid var(--color-line);
   box-shadow: var(--shadow-book);
   overflow: hidden;
+  transform: translate3d(0, 0, 0);
+}
+
+/* Smooth Slide animation (GPU transform + opacity only) */
+.book-spread--slide-next .book-spread__binding {
+  animation: bookSlideNext 270ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.book-spread--slide-prev .book-spread__binding {
+  animation: bookSlidePrev 270ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+@keyframes bookSlideNext {
+  from {
+    opacity: 0.72;
+    transform: translate3d(26px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes bookSlidePrev {
+  from {
+    opacity: 0.72;
+    transform: translate3d(-26px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Temporary GPU 3D Spine-Anchored Page Flip Layer (desktop) */
+.book-flip-layer {
+  position: absolute;
+  inset: 12px;
+  z-index: 8;
+  pointer-events: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) 18px minmax(0, 1fr);
+  perspective: 1600px;
+}
+
+.book-flip-sheet {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform-style: preserve-3d;
+  border-radius: 8px;
+  overflow: hidden;
+  will-change: transform, opacity;
+}
+
+.book-flip-sheet--left {
+  grid-column: 1;
+  transform-origin: right center;
+}
+
+.book-flip-sheet--right {
+  grid-column: 3;
+  transform-origin: left center;
+}
+
+.book-flip-sheet::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+
+/* Next: Right page folds left (0..50%), Left page lands from spine (50..100%) */
+.book-flip-layer--next .book-flip-sheet--right {
+  animation: flipOutRightToSpine 200ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.book-flip-layer--next .book-flip-sheet--right::after {
+  background: linear-gradient(90deg, rgba(255, 248, 232, 0.16), rgba(45, 22, 10, 0.24));
+  animation: flipShadowIn 200ms ease-out forwards;
+}
+
+.book-flip-layer--next .book-flip-sheet--left {
+  opacity: 0;
+  transform: rotateY(90deg);
+  animation: flipInSpineToLeft 200ms 195ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.book-flip-layer--next .book-flip-sheet--left::after {
+  background: linear-gradient(270deg, rgba(255, 248, 232, 0.22), rgba(45, 22, 10, 0.14));
+  animation: flipShadowOut 200ms 195ms ease-out forwards;
+}
+
+/* Prev: Left page folds right (0..50%), Right page lands from spine (50..100%) */
+.book-flip-layer--prev .book-flip-sheet--left {
+  animation: flipOutLeftToSpine 200ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.book-flip-layer--prev .book-flip-sheet--left::after {
+  background: linear-gradient(270deg, rgba(255, 248, 232, 0.16), rgba(45, 22, 10, 0.24));
+  animation: flipShadowIn 200ms ease-out forwards;
+}
+
+.book-flip-layer--prev .book-flip-sheet--right {
+  opacity: 0;
+  transform: rotateY(-90deg);
+  animation: flipInSpineToRight 200ms 195ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.book-flip-layer--prev .book-flip-sheet--right::after {
+  background: linear-gradient(90deg, rgba(255, 248, 232, 0.22), rgba(45, 22, 10, 0.14));
+  animation: flipShadowOut 200ms 195ms ease-out forwards;
+}
+
+@keyframes flipOutRightToSpine {
+  0% {
+    opacity: 1;
+    transform: rotateY(0deg) scaleX(1);
+  }
+  100% {
+    opacity: 0.92;
+    transform: rotateY(-90deg) scaleX(0.97);
+  }
+}
+
+@keyframes flipInSpineToLeft {
+  0% {
+    opacity: 0.94;
+    transform: rotateY(90deg) scaleX(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: rotateY(0deg) scaleX(1);
+  }
+}
+
+@keyframes flipOutLeftToSpine {
+  0% {
+    opacity: 1;
+    transform: rotateY(0deg) scaleX(1);
+  }
+  100% {
+    opacity: 0.92;
+    transform: rotateY(90deg) scaleX(0.97);
+  }
+}
+
+@keyframes flipInSpineToRight {
+  0% {
+    opacity: 0.94;
+    transform: rotateY(-90deg) scaleX(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: rotateY(0deg) scaleX(1);
+  }
+}
+
+@keyframes flipShadowIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes flipShadowOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 .book-spread__page--left,
 .book-spread__page--right {
   position: relative;
+  contain: layout style;
   background-color: #FFF8EC;
   background-image: linear-gradient(180deg, rgba(255, 250, 240, 0.9), rgba(249, 236, 212, 0.55));
 }
@@ -608,6 +839,13 @@
   align-items: center;
   justify-content: center;
   flex: 1;
+  min-height: 240px;
+}
+
+@media (min-width: 860px) {
+  .book-spread__art-stage {
+    min-height: min(460px, 56vh);
+  }
 }
 
 .book-spread__art {
@@ -616,7 +854,6 @@
   object-fit: contain;
   border-radius: 6px;
   border: 1px solid rgba(185, 154, 118, 0.5);
-  animation: artFadeIn 320ms var(--ease-sketch);
 }
 
 .book-spread__spine {
@@ -679,7 +916,6 @@
   margin: 0;
   font-size: clamp(1.55rem, 2.7vw, 2.45rem);
   color: var(--color-ink);
-  animation: inkReveal 320ms var(--ease-sketch);
 }
 
 .book-spread__swash {
@@ -940,15 +1176,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .reader-dust-layer {
+  .reader-dust-layer,
+  .book-flip-layer {
     display: none;
   }
 
   .reader--book-open .book-spread,
-  .book-spread--turn-next,
-  .book-spread--turn-prev,
-  .book-spread__hi-title,
-  .book-spread__art,
+  .book-spread--slide-next .book-spread__binding,
+  .book-spread--slide-prev .book-spread__binding,
   .reader-completion-card {
     animation: none;
   }

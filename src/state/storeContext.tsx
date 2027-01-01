@@ -25,6 +25,7 @@ import {
   isFirebaseConfigured,
 } from '../lib/firebaseClient';
 import { buildActionContinueUrl, sanitizeReturnTo } from '../lib/authRedirect';
+import { clearReaderImageCache } from '../utils/readerPreloader';
 import {
   type AccountRole,
   type AdminOverviewSuccess,
@@ -315,6 +316,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     fetchAbortRef.current = null;
     activeUidRef.current = null;
     inFlightSnapshotRef.current = null;
+    clearReaderImageCache();
     clearSensitiveClientCaches();
     setAuthUser(null);
     setProfile(null);
