@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { evaluateCouponForUser } from './_lib/couponsHelper.js';
 import {
+  enforceCorsAndCsrf,
   enforceRateLimit,
   getClientIp,
   getFirebaseAdmin,
+  handleCorsPreflight,
   hasFirebaseServerConfig,
   jsonNoStore,
   readJsonBody,
@@ -33,7 +35,13 @@ function resolveAction(request: Request): string {
   return (segments[segments.length - 1] || '').toLowerCase();
 }
 
+export async function OPTIONS(request: Request): Promise<Response> {
+  return handleCorsPreflight(request);
+}
+
 export async function GET(request: Request): Promise<Response> {
+  const corsErr = enforceCorsAndCsrf(request);
+  if (corsErr) return corsErr;
   const action = resolveAction(request);
 
   if (action === 'site-content') {
@@ -94,6 +102,8 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const corsErr = enforceCorsAndCsrf(request);
+  if (corsErr) return corsErr;
   const action = resolveAction(request);
 
   if (!hasFirebaseServerConfig()) {

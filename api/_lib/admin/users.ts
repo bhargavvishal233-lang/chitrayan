@@ -8,7 +8,7 @@ import {
   jsonNoStore,
   parseAppRole,
   readJsonBody,
-  requireAdminUser,
+  requirePermission,
   writeAuditLog,
 } from '../firebaseAdmin.js';
 
@@ -17,7 +17,7 @@ export async function GET(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'users:read');
   if ('response' in authRes) return authRes.response;
 
   const { uid } = authRes.ctx;
@@ -149,7 +149,10 @@ export async function PATCH(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
 
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'users:manage', {
+    requireRecentAuth: true,
+    maxAuthAgeSeconds: 900,
+  });
   if ('response' in authRes) return authRes.response;
 
   const { uid: actorUid, role: actorRole } = authRes.ctx;
@@ -172,13 +175,25 @@ export async function PATCH(request: Request): Promise<Response> {
   }
 
   const currentRole = parseAppRole(snap.data()!.role);
+  const currentDisabled = Boolean(snap.data()!.disabled);
   const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+  let shouldRevokeTokens = false;
 
   if (body.role !== undefined) {
     const requestedRole = parseAppRole(body.role);
     const touchesStaffRole = isStaffRole(requestedRole) || isStaffRole(currentRole);
 
     if (touchesStaffRole && !isOwnerRole(actorRole)) {
+      await writeAuditLog(admin.db, {
+        actorUid,
+        actorRole,
+        action: 'admin.user.role_change',
+        targetCollection: 'users',
+        targetId: targetUid,
+        previousValues: { role: currentRole },
+        updatedValues: { role: requestedRole },
+        result: 'denied',
+      });
       return jsonNoStore(
         {
           ok: false,
@@ -197,6 +212,9 @@ export async function PATCH(request: Request): Promise<Response> {
     }
 
     updates.role = requestedRole;
+    if (requestedRole !== currentRole) {
+      shouldRevokeTokens = true;
+    }
   }
 
   if (typeof body.disabled === 'boolean') {
@@ -207,50 +225,122 @@ export async function PATCH(request: Request): Promise<Response> {
       );
     }
     if (currentRole === 'owner' && body.disabled && !isOwnerRole(actorRole)) {
+      await writeAuditLog(admin.db, {
+        actorUid,
+        actorRole,
+        action: 'admin.user.disable',
+        targetCollection: 'users',
+        targetId: targetUid,
+        previousValues: { disabled: currentDisabled },
+        updatedValues: { disabled: true },
+        result: 'denied',
+      });
       return jsonNoStore(
         { ok: false, code: 'OWNER_PROTECTED', message: 'Cannot disable a Store Owner account.' },
         403,
       );
     }
     updates.disabled = body.disabled;
+    if (body.disabled) {
+      shouldRevokeTokens = true;
+    }
   }
 
   await userRef.update(updates);
 
   if (typeof body.disabled === 'boolean') {
     await admin.auth.updateUser(targetUid, { disabled: body.disabled }).catch((err) => {
-      console.error('[api/admin/users] failed syncing auth disabled state', err);
+      console.error('[api/admin/users] failed syncing auth disabled state', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+    });
+  }
+
+  if (shouldRevokeTokens) {
+    await admin.auth.revokeRefreshTokens(targetUid).catch((err) => {
+      console.error('[api/admin/users] revokeRefreshTokens notice', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
     });
   }
 
   await writeAuditLog(admin.db, {
     actorUid,
+    actorRole,
     action: 'admin.user.update',
     targetCollection: 'users',
     targetId: targetUid,
-    details: updates,
+    previousValues: { role: currentRole, disabled: currentDisabled },
+    updatedValues: {
+      ...(updates.role !== undefined ? { role: updates.role } : {}),
+      ...(updates.disabled !== undefined ? { disabled: updates.disabled } : {}),
+      sessionsRevoked: shouldRevokeTokens,
+    },
+    result: 'success',
+    details: { sessionsRevoked: shouldRevokeTokens },
   });
 
-  return jsonNoStore({ ok: true, targetUid, ...updates }, 200);
+  return jsonNoStore({ ok: true, targetUid, sessionsRevoked: shouldRevokeTokens, ...updates }, 200);
 }
 
 export async function POST(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
-  const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
-  if ('response' in authRes) return authRes.response;
-
-  const { uid: actorUid } = authRes.ctx;
-  const limited = await enforceRateLimit(admin.db, `admin:user-reset:${actorUid}`, 15, 60);
-  if (limited) return limited;
-
   const bodyRes = await readJsonBody(request, 4096);
   if ('response' in bodyRes) return bodyRes.response;
   const body = bodyRes.data;
 
-  if (body.action !== 'send_password_reset') {
+  const action = typeof body.action === 'string' ? body.action.trim() : '';
+  const admin = getFirebaseAdmin();
+
+  if (action === 'revoke_sessions') {
+    const authRes = await requirePermission(request, admin, 'sessions:revoke', {
+      requireRecentAuth: true,
+      maxAuthAgeSeconds: 900,
+    });
+    if ('response' in authRes) return authRes.response;
+    const { uid: actorUid, role: actorRole } = authRes.ctx;
+    const limited = await enforceRateLimit(admin.db, `admin:user-revoke:${actorUid}`, 20, 60);
+    if (limited) return limited;
+
+    const targetUid = typeof body.targetUid === 'string' ? body.targetUid.trim() : '';
+    if (!ID_PATTERN.test(targetUid)) {
+      return jsonNoStore({ ok: false, code: 'INVALID_UID', message: 'Invalid user ID.' }, 400);
+    }
+
+    const snap = await admin.db.collection('users').doc(targetUid).get();
+    const targetRole = parseAppRole(snap.data()?.role);
+    if (targetRole === 'owner' && !isOwnerRole(actorRole)) {
+      return jsonNoStore(
+        { ok: false, code: 'OWNER_PROTECTED', message: 'Only Store Owner can revoke Owner sessions.' },
+        403,
+      );
+    }
+
+    await admin.auth.revokeRefreshTokens(targetUid);
+    await writeAuditLog(admin.db, {
+      actorUid,
+      actorRole,
+      action: 'admin.user.revoke_sessions',
+      targetCollection: 'users',
+      targetId: targetUid,
+      previousValues: { activeTokensValid: true },
+      updatedValues: { tokensRevokedAfter: new Date().toISOString() },
+      result: 'success',
+    });
+
+    return jsonNoStore({ ok: true, targetUid, message: 'All active refresh tokens revoked immediately.' }, 200);
+  }
+
+  const authRes = await requirePermission(request, admin, 'users:manage');
+  if ('response' in authRes) return authRes.response;
+
+  const { uid: actorUid, role: actorRole } = authRes.ctx;
+  const limited = await enforceRateLimit(admin.db, `admin:user-reset:${actorUid}`, 15, 60);
+  if (limited) return limited;
+
+  if (action !== 'send_password_reset') {
     return jsonNoStore({ ok: false, code: 'UNKNOWN_USER_ACTION', message: 'Unsupported action.' }, 400);
   }
 
@@ -285,9 +375,13 @@ export async function POST(request: Request): Promise<Response> {
 
   await writeAuditLog(admin.db, {
     actorUid,
+    actorRole,
     action: 'admin.user.password_reset_triggered',
     targetCollection: 'users',
     targetId: targetUid,
+    previousValues: null,
+    updatedValues: { emailDispatched },
+    result: 'success',
     details: { emailDispatched },
   });
 

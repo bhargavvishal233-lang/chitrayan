@@ -12,6 +12,7 @@ import {
   jsonNoStore,
   readJsonBody,
   requireAdminUser,
+  requirePermission,
   sanitizePlainText,
   sanitizeSafeUrl,
   SLUG_PATTERN,
@@ -417,9 +418,13 @@ export async function POST(request: Request): Promise<Response> {
 
   await writeAuditLog(admin.db, {
     actorUid: uid,
+    actorRole: authRes.ctx.role,
     action: 'admin.book.upsert',
     targetCollection: 'books',
     targetId: slug,
+    previousValues: existing && existing.title ? { title: existing.title, pricePaise: existing.pricePaise, status: existing.status } : null,
+    updatedValues: { title, pricePaise, availability, totalPages, samplePageCount, status: nextStatus },
+    result: 'success',
     details: { title, pricePaise, availability, totalPages, samplePageCount, status: nextStatus },
   });
 
@@ -435,10 +440,13 @@ export async function DELETE(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'books:write', {
+    requireRecentAuth: true,
+    maxAuthAgeSeconds: 900,
+  });
   if ('response' in authRes) return authRes.response;
 
-  const { uid } = authRes.ctx;
+  const { uid, role } = authRes.ctx;
   const reqUrl = new URL(request.url, 'http://localhost');
   const slug = (reqUrl.searchParams.get('slug') || '').trim().toLowerCase();
   if (!SLUG_PATTERN.test(slug)) {
@@ -454,6 +462,15 @@ export async function DELETE(request: Request): Promise<Response> {
   ]);
 
   if (!ordersById.empty || !ordersBySlug.empty || !entById.empty || !entBySlug.empty) {
+    await writeAuditLog(admin.db, {
+      actorUid: uid,
+      actorRole: role,
+      action: 'admin.book.delete',
+      targetCollection: 'books',
+      targetId: slug,
+      result: 'denied',
+      details: { reason: 'BOOK_HAS_PURCHASES' },
+    });
     return jsonNoStore(
       {
         ok: false,
@@ -471,12 +488,17 @@ export async function DELETE(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BOOK_NOT_FOUND', message: 'Book not found.' }, 404);
   }
 
+  const prev = snap.data() ?? {};
   await bookRef.delete();
   await writeAuditLog(admin.db, {
     actorUid: uid,
+    actorRole: role,
     action: 'admin.book.delete',
     targetCollection: 'books',
     targetId: slug,
+    previousValues: { title: prev.title, status: prev.status, pricePaise: prev.pricePaise },
+    updatedValues: null,
+    result: 'success',
     details: {},
   });
 

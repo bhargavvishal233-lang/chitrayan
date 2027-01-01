@@ -31,7 +31,12 @@ import {
   PATCH as adminUsersPatch,
   POST as adminUsersPost,
 } from './_lib/admin/users.js';
-import { jsonNoStore } from './_lib/firebaseAdmin.js';
+import {
+  enforceCorsAndCsrf,
+  handleCorsPreflight,
+  jsonNoStore,
+  withSecurityCorsHeaders,
+} from './_lib/firebaseAdmin.js';
 
 function resolveAdminResource(request: Request): string {
   const url = new URL(request.url, 'http://localhost');
@@ -41,92 +46,90 @@ function resolveAdminResource(request: Request): string {
   return (segments[segments.length - 1] || '').toLowerCase();
 }
 
-export async function GET(request: Request): Promise<Response> {
-  const resource = resolveAdminResource(request);
-  switch (resource) {
-    case 'overview':
-    case 'analytics':
-      return adminOverviewGet(request);
-    case 'books':
-      return adminBooksGet(request);
-    case 'story':
-      return adminStoryGet(request);
-    case 'media':
-      return adminMediaGet(request);
-    case 'users':
-      return adminUsersGet(request);
-    case 'orders':
-    case 'payments':
-      return adminOrdersGet(request);
-    case 'coupons':
-      return adminCouponsGet(request);
-    case 'reviews':
-      return adminReviewsGet(request);
-    case 'content':
-      return adminContentGet(request);
-    case 'settings':
-      return adminSettingsGet(request);
-    case 'audit-logs':
-      return handleAuditLogsGet(request);
-    default:
-      return jsonNoStore(
-        { ok: false, code: 'ADMIN_ROUTE_NOT_FOUND', message: 'Unknown admin endpoint.' },
-        404,
-      );
-  }
+export async function OPTIONS(request: Request): Promise<Response> {
+  return handleCorsPreflight(request);
 }
 
-export async function POST(request: Request): Promise<Response> {
+async function routeAdmin(request: Request, method: 'GET' | 'POST' | 'PATCH' | 'DELETE'): Promise<Response> {
   const resource = resolveAdminResource(request);
-  switch (resource) {
-    case 'books':
-      return adminBooksPost(request);
-    case 'chapters':
-      return adminChaptersPost(request);
-    case 'story':
-      return adminStoryPost(request);
-    case 'media':
-      return adminMediaPost(request);
-    case 'users':
-      return adminUsersPost(request);
-    case 'orders':
-    case 'payments':
-      return adminOrdersPost(request);
-    case 'coupons':
-      return adminCouponsPost(request);
-    case 'content':
-      return adminContentPost(request);
-    case 'settings':
-      return adminSettingsPost(request);
-    default:
-      return jsonNoStore(
-        { ok: false, code: 'ADMIN_ROUTE_NOT_FOUND', message: 'Unknown admin endpoint.' },
-        404,
-      );
+  if (method === 'GET') {
+    switch (resource) {
+      case 'overview':
+      case 'analytics':
+        return adminOverviewGet(request);
+      case 'books':
+        return adminBooksGet(request);
+      case 'story':
+        return adminStoryGet(request);
+      case 'media':
+        return adminMediaGet(request);
+      case 'users':
+        return adminUsersGet(request);
+      case 'orders':
+      case 'payments':
+        return adminOrdersGet(request);
+      case 'coupons':
+        return adminCouponsGet(request);
+      case 'reviews':
+        return adminReviewsGet(request);
+      case 'content':
+        return adminContentGet(request);
+      case 'settings':
+        return adminSettingsGet(request);
+      case 'audit-logs':
+        return handleAuditLogsGet(request);
+      default:
+        return jsonNoStore(
+          { ok: false, code: 'ADMIN_ROUTE_NOT_FOUND', message: 'Unknown admin endpoint.' },
+          404,
+        );
+    }
   }
-}
-
-export async function PATCH(request: Request): Promise<Response> {
-  const resource = resolveAdminResource(request);
-  switch (resource) {
-    case 'books':
-      return adminBooksPatch(request);
-    case 'users':
-      return adminUsersPatch(request);
-    case 'coupons':
-      return adminCouponsPatch(request);
-    case 'reviews':
-      return adminReviewsPatch(request);
-    default:
-      return jsonNoStore(
-        { ok: false, code: 'ADMIN_ROUTE_NOT_FOUND', message: 'Unknown admin endpoint.' },
-        404,
-      );
+  if (method === 'POST') {
+    switch (resource) {
+      case 'books':
+        return adminBooksPost(request);
+      case 'chapters':
+        return adminChaptersPost(request);
+      case 'story':
+        return adminStoryPost(request);
+      case 'media':
+        return adminMediaPost(request);
+      case 'users':
+        return adminUsersPost(request);
+      case 'orders':
+      case 'payments':
+        return adminOrdersPost(request);
+      case 'coupons':
+        return adminCouponsPost(request);
+      case 'content':
+        return adminContentPost(request);
+      case 'settings':
+        return adminSettingsPost(request);
+      default:
+        return jsonNoStore(
+          { ok: false, code: 'ADMIN_ROUTE_NOT_FOUND', message: 'Unknown admin endpoint.' },
+          404,
+        );
+    }
   }
-}
-
-export async function DELETE(request: Request): Promise<Response> {
-  const resource = resolveAdminResource(request);
+  if (method === 'PATCH') {
+    switch (resource) {
+      case 'books':
+        return adminBooksPatch(request);
+      case 'users':
+        return adminUsersPatch(request);
+      case 'coupons':
+        return adminCouponsPatch(request);
+      case 'reviews':
+        return adminReviewsPatch(request);
+      default:
+        return jsonNoStore(
+          { ok: false, code: 'ADMIN_ROUTE_NOT_FOUND', message: 'Unknown admin endpoint.' },
+          404,
+        );
+    }
+  }
   switch (resource) {
     case 'books':
       return adminBooksDelete(request);
@@ -140,4 +143,28 @@ export async function DELETE(request: Request): Promise<Response> {
         404,
       );
   }
+}
+
+export async function GET(request: Request): Promise<Response> {
+  const corsErr = enforceCorsAndCsrf(request);
+  if (corsErr) return corsErr;
+  return withSecurityCorsHeaders(request, await routeAdmin(request, 'GET'));
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const corsErr = enforceCorsAndCsrf(request);
+  if (corsErr) return corsErr;
+  return withSecurityCorsHeaders(request, await routeAdmin(request, 'POST'));
+}
+
+export async function PATCH(request: Request): Promise<Response> {
+  const corsErr = enforceCorsAndCsrf(request);
+  if (corsErr) return corsErr;
+  return withSecurityCorsHeaders(request, await routeAdmin(request, 'PATCH'));
+}
+
+export async function DELETE(request: Request): Promise<Response> {
+  const corsErr = enforceCorsAndCsrf(request);
+  if (corsErr) return corsErr;
+  return withSecurityCorsHeaders(request, await routeAdmin(request, 'DELETE'));
 }

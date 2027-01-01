@@ -5,7 +5,7 @@ import {
   hasFirebaseServerConfig,
   jsonNoStore,
   readJsonBody,
-  requireAdminUser,
+  requirePermission,
   SLUG_PATTERN,
   writeAuditLog,
 } from '../firebaseAdmin.js';
@@ -15,7 +15,7 @@ export async function GET(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'coupons:manage');
   if ('response' in authRes) return authRes.response;
 
   const [couponsSnap, redemptionsSnap] = await Promise.all([
@@ -42,10 +42,10 @@ export async function POST(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'coupons:manage');
   if ('response' in authRes) return authRes.response;
 
-  const { uid } = authRes.ctx;
+  const { uid, role } = authRes.ctx;
   const limited = await enforceRateLimit(admin.db, `admin:coupons:${uid}`, 30, 60);
   if (limited) return limited;
 
@@ -116,9 +116,13 @@ export async function POST(request: Request): Promise<Response> {
   await ref.set(payload, { merge: true });
   await writeAuditLog(admin.db, {
     actorUid: uid,
+    actorRole: role,
     action: 'admin.coupon.upsert',
     targetCollection: 'coupons',
     targetId: code,
+    previousValues: existing ? { type: existing.type, value: existing.value, active: existing.active } : null,
+    updatedValues: { type: payload.type, value: payload.value, active: payload.active },
+    result: 'success',
     details: { type: payload.type, value: payload.value, active: payload.active },
   });
 
@@ -130,7 +134,7 @@ export async function PATCH(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'coupons:manage');
   if ('response' in authRes) return authRes.response;
 
   const bodyRes = await readJsonBody(request, 2048);
@@ -151,9 +155,13 @@ export async function PATCH(request: Request): Promise<Response> {
   await ref.update({ active, updatedAt: nowIso });
   await writeAuditLog(admin.db, {
     actorUid: authRes.ctx.uid,
+    actorRole: authRes.ctx.role,
     action: 'admin.coupon.toggle',
     targetCollection: 'coupons',
     targetId: code,
+    previousValues: { active: Boolean(snap.data()?.active) },
+    updatedValues: { active },
+    result: 'success',
     details: { active },
   });
 
@@ -165,7 +173,10 @@ export async function DELETE(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'owner');
+  const authRes = await requirePermission(request, admin, 'coupons:manage', {
+    requireRecentAuth: true,
+    maxAuthAgeSeconds: 900,
+  });
   if ('response' in authRes) return authRes.response;
 
   const reqUrl = new URL(request.url, 'http://localhost');
@@ -174,12 +185,17 @@ export async function DELETE(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'INVALID_COUPON_CODE', message: 'Invalid coupon code.' }, 400);
   }
 
+  const prev = (await admin.db.collection('coupons').doc(code).get()).data() ?? null;
   await admin.db.collection('coupons').doc(code).delete();
   await writeAuditLog(admin.db, {
     actorUid: authRes.ctx.uid,
+    actorRole: authRes.ctx.role,
     action: 'admin.coupon.delete',
     targetCollection: 'coupons',
     targetId: code,
+    previousValues: prev ? { type: prev.type, value: prev.value, active: prev.active } : null,
+    updatedValues: null,
+    result: 'success',
     details: {},
   });
 

@@ -269,11 +269,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setToast(null);
   }, []);
 
+  const clearSensitiveClientCaches = useCallback(() => {
+    try {
+      const clearMatching = (storage: Storage) => {
+        const toRemove: string[] = [];
+        for (let i = 0; i < storage.length; i += 1) {
+          const k = storage.key(i);
+          if (k && (k.startsWith('chitrayan.admin.') || k.startsWith('chitrayan.ev.'))) {
+            toRemove.push(k);
+          }
+        }
+        for (const k of toRemove) storage.removeItem(k);
+      };
+      clearMatching(window.sessionStorage);
+      clearMatching(window.localStorage);
+    } catch {
+      // Ignore storage restrictions.
+    }
+  }, []);
+
   const clearAccountState = useCallback(() => {
     fetchAbortRef.current?.abort();
     fetchAbortRef.current = null;
     activeUidRef.current = null;
     inFlightSnapshotRef.current = null;
+    clearSensitiveClientCaches();
     setAuthUser(null);
     setProfile(null);
     setOrders([]);
@@ -282,7 +302,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setProgressByBook({});
     setBookmarksByBook({});
     setIsLoadingAccount(false);
-  }, []);
+  }, [clearSensitiveClientCaches]);
 
   const loadSnapshotForUser = useCallback(
     async (user: User, syncServer = true, forceReload = false) => {
@@ -299,8 +319,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       fetchAbortRef.current?.abort();
       fetchAbortRef.current = new AbortController();
 
-      // Clear previous account data synchronously on UID change to avoid flashing stale books.
+      // Clear previous account data synchronously on UID change to avoid flashing stale books or admin cache.
       if (activeUidRef.current !== uid) {
+        clearSensitiveClientCaches();
         setProfile(null);
         setOrders([]);
         setEntitlements({});
@@ -922,11 +943,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return { ok: false, status: 401, code: 'UNAUTHORIZED', message: 'Please sign in first.' };
       }
       const res = await fn(token);
-      if (!res.ok && res.status === 401) {
+      if (!res.ok && res.status === 401 && res.code !== 'RECENT_AUTH_REQUIRED') {
         const refreshed = await getFreshIdToken(true);
         if (refreshed) {
           const retry = await fn(refreshed);
-          if (!retry.ok && retry.status === 401) {
+          if (!retry.ok && retry.status === 401 && retry.code !== 'RECENT_AUTH_REQUIRED') {
             await signOut();
           }
           return retry;

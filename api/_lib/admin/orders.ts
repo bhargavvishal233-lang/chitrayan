@@ -5,7 +5,8 @@ import {
   hasFirebaseServerConfig,
   jsonNoStore,
   readJsonBody,
-  requireAdminUser,
+  requireOwner,
+  requirePermission,
   sanitizePlainText,
   writeAuditLog,
 } from '../firebaseAdmin.js';
@@ -20,7 +21,7 @@ export async function GET(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'orders:read');
   if ('response' in authRes) return authRes.response;
 
   const { uid } = authRes.ctx;
@@ -106,19 +107,23 @@ export async function POST(request: Request): Promise<Response> {
   if (!hasFirebaseServerConfig()) {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
-  const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
-  if ('response' in authRes) return authRes.response;
-
-  const { uid: actorUid } = authRes.ctx;
-  const limited = await enforceRateLimit(admin.db, `admin:orders:act:${actorUid}`, 25, 60);
-  if (limited) return limited;
-
   const bodyRes = await readJsonBody(request, 4096);
   if ('response' in bodyRes) return bodyRes.response;
   const body = bodyRes.data;
 
   const action = typeof body.action === 'string' ? body.action.trim() : '';
+
+  const admin = getFirebaseAdmin();
+  const authRes =
+    action === 'refund'
+      ? await requireOwner(request, admin, { requireRecentAuth: true, maxAuthAgeSeconds: 900 })
+      : await requirePermission(request, admin, 'orders:reconcile');
+  if ('response' in authRes) return authRes.response;
+
+  const { uid: actorUid, role: actorRole } = authRes.ctx;
+  const limited = await enforceRateLimit(admin.db, `admin:orders:act:${actorUid}`, 25, 60);
+  if (limited) return limited;
+
   const orderId = typeof body.orderId === 'string' ? body.orderId.trim() : '';
   if (!orderId) {
     return jsonNoStore({ ok: false, code: 'INVALID_ORDER_ID', message: 'Order ID required.' }, 400);
@@ -169,9 +174,13 @@ export async function POST(request: Request): Promise<Response> {
       });
       await writeAuditLog(admin.db, {
         actorUid,
+        actorRole,
         action: 'admin.order.reconcile_captured',
         targetCollection: 'orders',
         targetId: orderId,
+        previousValues: { status: String(order.status || 'pending') },
+        updatedValues: { status: 'paid', providerPaymentId: captured.id },
+        result: 'success',
         details: { providerPaymentId: captured.id },
       });
       return jsonNoStore({ ok: true, orderId, status: 'paid' }, 200);
@@ -220,10 +229,14 @@ export async function POST(request: Request): Promise<Response> {
 
     await writeAuditLog(admin.db, {
       actorUid,
+      actorRole,
       action: 'admin.order.refund',
       targetCollection: 'orders',
       targetId: orderId,
-      details: { refundId: refund.id, reason },
+      previousValues: { status: String(order.status || 'paid'), amountPaise: Number(order.amountPaise || 0) },
+      updatedValues: { status: 'refunded', refundId: refund.id ?? null },
+      result: 'success',
+      details: { refundId: refund.id ?? null, reason },
     });
 
     return jsonNoStore({ ok: true, orderId, status: 'refunded', refundId: refund.id }, 200);

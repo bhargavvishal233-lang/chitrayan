@@ -117,6 +117,23 @@ export const AdminUsersPage: React.FC = () => {
     });
   };
 
+  const handleRevokeSessions = (targetUid: string, email: string) => {
+    setConfirmAction({
+      title: 'Revoke all active sessions?',
+      message: `Immediately revoke Firebase refresh tokens for ${email || targetUid}? Next API calls will require fresh login.`,
+      onConfirm: async () => {
+        const res = await withAdminAuth((token) =>
+          adminUserPostAction(token, { action: 'revoke_sessions', targetUid }),
+        );
+        if (!res.ok) {
+          showToast(res.message);
+          return;
+        }
+        showToast(res.message || 'Sessions revoked immediately.');
+      },
+    });
+  };
+
   return (
     <AdminLayout
       title="Customers & Staff Permissions"
@@ -270,6 +287,15 @@ export const AdminUsersPage: React.FC = () => {
                               onClick={() => handleSendPasswordReset(uid, email)}
                             >
                               Reset Password
+                            </button>
+                          )}
+                          {!isSelf && (
+                            <button
+                              type="button"
+                              className="admin-mini-btn"
+                              onClick={() => handleRevokeSessions(uid, email)}
+                            >
+                              Revoke Sessions
                             </button>
                           )}
                         </div>

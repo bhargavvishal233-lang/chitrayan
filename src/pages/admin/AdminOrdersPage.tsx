@@ -15,7 +15,7 @@ interface AdminOrdersPageProps {
 }
 
 export const AdminOrdersPage: React.FC<AdminOrdersPageProps> = ({ mode = 'orders' }) => {
-  const { withAdminAuth, backendHealth, showToast } = useStore();
+  const { withAdminAuth, backendHealth, accountRole, showToast } = useStore();
   const [orders, setOrders] = useState<Array<Record<string, unknown>>>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -227,7 +227,7 @@ export const AdminOrdersPage: React.FC<AdminOrdersPageProps> = ({ mode = 'orders
                           >
                             Reconcile
                           </button>
-                          {st === 'paid' && (
+                          {st === 'paid' && accountRole === 'owner' && (
                             <button
                               type="button"
                               className="admin-mini-btn"
@@ -241,6 +241,11 @@ export const AdminOrdersPage: React.FC<AdminOrdersPageProps> = ({ mode = 'orders
                             >
                               Refund
                             </button>
+                          )}
+                          {st === 'paid' && accountRole !== 'owner' && (
+                            <span className="adm-status adm-status--draft" title="Refunds require Store Owner authorization + fresh sign-in">
+                              Owner-only refund
+                            </span>
                           )}
                         </div>
                       </td>

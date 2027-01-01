@@ -76,6 +76,9 @@ service cloud.firestore {
     // Collection: bookDrafts (Admin SDK write-only; staff read only)
     // Subcollection: bookDrafts/{bookId}/storyPages/{pageId} (Admin SDK write-only; staff read only)
     //
+    // Collection: bookVersions (Admin SDK write-only; staff read only)
+    // Subcollection: bookVersions/{bookId}/snapshots/{snapId} (Admin SDK write-only; staff read only)
+    //
     // Collection: mediaAssets (Admin SDK write-only; staff read only)
     // Collection: coupons (Admin SDK only; no client read or write)
     // Collection: couponRedemptions (Admin SDK only; no client read or write)
@@ -490,6 +493,17 @@ service cloud.firestore {
       allow write: if false;
 
       match /storyPages/{pageId} {
+        allow read: if isStaff();
+        allow write: if false;
+      }
+    }
+
+    // Book version snapshots (staff read only; Admin SDK writes only)
+    match /bookVersions/{bookId} {
+      allow read: if isStaff();
+      allow write: if false;
+
+      match /snapshots/{snapId} {
         allow read: if isStaff();
         allow write: if false;
       }

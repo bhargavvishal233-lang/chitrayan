@@ -60,6 +60,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     authReady,
     isLoadingAccount,
     isSignedIn,
+    userId,
     accountRole,
     emailVerified,
     readerName,
@@ -67,6 +68,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     withAdminAuth,
     resendVerificationEmail,
     refreshEmailVerification,
+    signOut,
     showToast,
   } = useStore();
 
@@ -82,17 +84,75 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [searchText, setSearchText] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
   const [quickIndex, setQuickIndex] = useState<AdminOverviewSuccess | null>(null);
+  const [serverAuthState, setServerAuthState] = useState<'idle' | 'checking' | 'authorized' | 'denied'>('idle');
+  const [serverAuthError, setServerAuthError] = useState<string | null>(null);
+  const [lastActivityMs, setLastActivityMs] = useState(() => Date.now());
+  const [idleRemainingSec, setIdleRemainingSec] = useState(15 * 60);
 
+  // Clear cached admin data on logout or account switch; confirm server-side authorization BEFORE mounting children.
   useEffect(() => {
-    if (!authReady || !isSignedIn || !isStaffClientRole(accountRole) || !emailVerified) return;
+    setQuickIndex(null);
+    setSearchText('');
+    setNotifOpen(false);
+
+    if (!authReady || isLoadingAccount) {
+      setServerAuthState('checking');
+      setServerAuthError(null);
+      return;
+    }
+    if (!isSignedIn || !isStaffClientRole(accountRole) || !emailVerified) {
+      setServerAuthState('idle');
+      setServerAuthError(null);
+      return;
+    }
+
     const ac = new AbortController();
+    setServerAuthState('checking');
+    setServerAuthError(null);
     void withAdminAuth((token) => adminFetchOverview(token, { range: '30d' }, ac.signal)).then(
       (res) => {
-        if (!ac.signal.aborted && res.ok) setQuickIndex(res);
+        if (ac.signal.aborted) return;
+        if (res.ok) {
+          setQuickIndex(res);
+          setServerAuthState('authorized');
+        } else {
+          setQuickIndex(null);
+          setServerAuthState('denied');
+          setServerAuthError(res.message);
+        }
       },
     );
     return () => ac.abort();
-  }, [authReady, isSignedIn, accountRole, emailVerified, withAdminAuth]);
+  }, [authReady, isLoadingAccount, isSignedIn, userId, accountRole, emailVerified, withAdminAuth]);
+
+  // 15-minute admin inactivity timeout with early warning banner & clean signOut on expiry
+  useEffect(() => {
+    if (serverAuthState !== 'authorized') return;
+    const IDLE_LIMIT_MS = 15 * 60 * 1000;
+    const bump = () => setLastActivityMs(Date.now());
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
+    for (const ev of events) {
+      window.addEventListener(ev, bump, { passive: true });
+    }
+    const timer = window.setInterval(() => {
+      const remMs = IDLE_LIMIT_MS - (Date.now() - lastActivityMs);
+      const remSec = Math.max(0, Math.ceil(remMs / 1000));
+      setIdleRemainingSec(remSec);
+      if (remSec <= 0) {
+        window.clearInterval(timer);
+        setQuickIndex(null);
+        void signOut().finally(() => {
+          navigate('/sign-in?reason=admin_idle_timeout', { replace: true });
+        });
+      }
+    }, 10000);
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, bump);
+      }
+      window.clearInterval(timer);
+    };
+  }, [serverAuthState, lastActivityMs, signOut, navigate]);
 
   const toggleTheme = () => {
     setDarkTheme((prev) => {
@@ -258,6 +318,32 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const callerRank = roleRank(accountRole);
   const insufficientForPage = callerRank < roleRank(requiredMinRole);
 
+  if (serverAuthState !== 'authorized') {
+    return (
+      <div className="policy-page">
+        <SiteHeader />
+        <main id="main-content" className="app-main container-sketch policy-wrap">
+          {serverAuthState === 'denied' ? (
+            <EmptyState
+              variant="bookshelf"
+              title="Server authorization denied"
+              description={
+                serverAuthError ||
+                'Your Firebase session could not be verified for administrative access on the server.'
+              }
+              actionLabel="Sign in again"
+              actionTo="/sign-in?returnTo=%2Fadmin"
+            />
+          ) : (
+            <PaperSurface variant="raised" showCorners className="policy-card">
+              <p>Confirming server-side Firebase Admin authorization…</p>
+            </PaperSurface>
+          )}
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`admin-shell ${collapsed ? 'is-collapsed' : ''}`}
@@ -392,6 +478,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </span>
             </Link>
 
+            <button
+              type="button"
+              className="admin-icon-pill"
+              onClick={() => {
+                setQuickIndex(null);
+                void signOut().then(() => navigate('/sign-in', { replace: true }));
+              }}
+              aria-label="Lock and sign out of admin studio"
+            >
+              Sign out
+            </button>
+
             {notifOpen && (
               <div className="admin-notif-popover" role="region" aria-label="Notifications">
                 <strong>Admin Notification Center</strong>
@@ -411,6 +509,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </header>
 
         <main id="main-content" className="admin-main">
+          {idleRemainingSec <= 120 && (
+            <div className="admin-panel" role="alert" style={{ borderColor: 'var(--adm-primary)' }}>
+              <div className="admin-toolbar">
+                <span>
+                  Admin inactivity timeout in <strong>{idleRemainingSec}s</strong> — interact or click below to stay signed in.
+                </span>
+                <button
+                  type="button"
+                  className="admin-btn admin-btn--primary"
+                  onClick={() => {
+                    setLastActivityMs(Date.now());
+                    setIdleRemainingSec(15 * 60);
+                  }}
+                >
+                  Extend Admin Session
+                </button>
+              </div>
+            </div>
+          )}
           <div className="admin-page-header">
             <div>
               <h1 className="admin-page-title">{title}</h1>

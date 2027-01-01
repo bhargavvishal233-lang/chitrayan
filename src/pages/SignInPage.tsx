@@ -64,10 +64,18 @@ export const SignInPage: React.FC = () => {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const [busy, setBusy] = useState(false);
+  const idleReason = searchParams.get('reason');
   const [notice, setNotice] = useState<{
     kind: 'error' | 'config' | 'success';
     message: string;
-  } | null>(null);
+  } | null>(() =>
+    idleReason === 'admin_idle_timeout'
+      ? {
+          kind: 'error',
+          message: 'Admin studio locked after 15 minutes of inactivity. Please sign in again.',
+        }
+      : null,
+  );
 
   usePageMeta({
     title: isResetRoute ? 'Reset password — Chitrayan · चित्रायन' : 'Sign in — Chitrayan · चित्रायन',

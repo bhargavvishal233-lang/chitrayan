@@ -444,6 +444,13 @@ export async function adminGetSettings(idToken: string) {
     staffAccounts: Array<Record<string, unknown>>;
     settings: Record<string, unknown>;
     razorpayStatus: { configured: boolean; webhookConfigured: boolean; mode: string };
+    securityPosture?: {
+      tokenRevocationCheck: boolean;
+      recentAuthMaxAgeSeconds: number;
+      adminIdleTimeoutMinutes: number;
+      mfaEnforcedByServer: boolean;
+      mfaNote: string;
+    };
     storageCapabilities: Record<string, unknown>;
   }>('/api/admin/settings', {
     method: 'GET',

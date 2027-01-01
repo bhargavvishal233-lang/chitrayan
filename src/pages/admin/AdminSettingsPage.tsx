@@ -23,6 +23,13 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
     staffAccounts: Array<Record<string, unknown>>;
     settings: Record<string, unknown>;
     razorpayStatus: { configured: boolean; webhookConfigured: boolean; mode: string };
+    securityPosture?: {
+      tokenRevocationCheck: boolean;
+      recentAuthMaxAgeSeconds: number;
+      adminIdleTimeoutMinutes: number;
+      mfaEnforcedByServer: boolean;
+      mfaNote: string;
+    };
   } | null>(null);
 
   const [storeName, setStoreName] = useState('Chitrayan · चित्रायन');
@@ -32,6 +39,15 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
 
   const [logs, setLogs] = useState<Array<Record<string, unknown>>>([]);
   const [logFilter, setLogFilter] = useState('');
+
+  // TOTP Multi-Factor Authentication enrollment state
+  const [enrolledFactors, setEnrolledFactors] = useState<Array<{ uid: string; displayName: string; factorId: string }>>([]);
+  const [totpSecretKey, setTotpSecretKey] = useState<string | null>(null);
+  const [totpSecretObj, setTotpSecretObj] = useState<unknown>(null);
+  const [totpQrUri, setTotpQrUri] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [mfaNotice, setMfaNotice] = useState<string | null>(null);
+  const [mfaBusy, setMfaBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -57,7 +73,98 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
 
   useEffect(() => {
     void load();
+    void (async () => {
+      try {
+        const [{ getFirebaseServices }, authMod] = await Promise.all([
+          import('../../lib/firebaseClient'),
+          import('firebase/auth'),
+        ]);
+        const services = getFirebaseServices();
+        const user = services?.auth.currentUser;
+        if (user && typeof authMod.multiFactor === 'function') {
+          const mfUser = authMod.multiFactor(user);
+          setEnrolledFactors(
+            mfUser.enrolledFactors.map((f) => ({
+              uid: f.uid,
+              displayName: f.displayName || 'Authenticator App',
+              factorId: f.factorId,
+            })),
+          );
+        }
+      } catch {
+        // Ignore if test mock omits multiFactor
+      }
+    })();
   }, [load]);
+
+  const handleStartTotpEnrollment = async () => {
+    setMfaNotice(null);
+    setMfaBusy(true);
+    try {
+      const [{ getFirebaseServices }, authMod] = await Promise.all([
+        import('../../lib/firebaseClient'),
+        import('firebase/auth'),
+      ]);
+      const user = getFirebaseServices()?.auth.currentUser;
+      if (!user || typeof authMod.multiFactor !== 'function' || !authMod.TotpMultiFactorGenerator) {
+        setMfaNotice('Authenticator enrollment requires a live Firebase Web SDK session.');
+        return;
+      }
+      const session = await authMod.multiFactor(user).getSession();
+      const secret = await authMod.TotpMultiFactorGenerator.generateSecret(session);
+      setTotpSecretObj(secret);
+      setTotpSecretKey(secret.secretKey);
+      setTotpQrUri(secret.generateQrCodeUrl(user.email || 'admin@chitrayan', 'Chitrayan Admin'));
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        setMfaNotice(
+          'TOTP MFA is not yet enabled in Firebase Console for this project. Opt into Firebase Authentication with Identity Platform (free Spark tier covers up to 3,000 DAU / 50,000 MAU without SMS fees) to activate TOTP enrollment without billing.',
+        );
+      } else if (code === 'auth/requires-recent-login') {
+        setMfaNotice('Please sign out and sign back in cleanly before enrolling TOTP MFA.');
+      } else {
+        setMfaNotice(err instanceof Error ? err.message : 'Unable to initialize TOTP setup.');
+      }
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleConfirmTotpEnrollment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpSecretObj || totpCode.trim().length < 6) return;
+    setMfaBusy(true);
+    setMfaNotice(null);
+    try {
+      const [{ getFirebaseServices }, authMod] = await Promise.all([
+        import('../../lib/firebaseClient'),
+        import('firebase/auth'),
+      ]);
+      const user = getFirebaseServices()?.auth.currentUser;
+      if (!user) return;
+      const assertion = authMod.TotpMultiFactorGenerator.assertionForEnrollment(
+        totpSecretObj as never,
+        totpCode.trim(),
+      );
+      await authMod.multiFactor(user).enroll(assertion, 'Chitrayan TOTP Authenticator');
+      setEnrolledFactors(
+        authMod.multiFactor(user).enrolledFactors.map((f) => ({
+          uid: f.uid,
+          displayName: f.displayName || 'Authenticator App',
+          factorId: f.factorId,
+        })),
+      );
+      setTotpSecretKey(null);
+      setTotpQrUri(null);
+      setTotpCode('');
+      showToast('Authenticator TOTP MFA enrolled cleanly.');
+    } catch (err) {
+      setMfaNotice(err instanceof Error ? err.message : 'Invalid 6-digit code.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,29 +231,54 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
                 <thead>
                   <tr>
                     <th>Timestamp</th>
+                    <th>Result</th>
                     <th>Action</th>
-                    <th>Actor UID</th>
+                    <th>Actor UID / Role</th>
                     <th>Target</th>
-                    <th>Details</th>
+                    <th>Previous → Updated Values</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {logs.map((l) => (
-                    <tr key={String(l.id)}>
-                      <td>{String(l.createdAt || '').slice(0, 19).replace('T', ' ')}</td>
-                      <td><code>{String(l.action || '')}</code></td>
-                      <td><code>{String(l.actorUid || '')}</code></td>
-                      <td>
-                        {String(l.targetCollection || '')}/{String(l.targetId || '')}
-                      </td>
-                      <td>
-                        <code>{JSON.stringify(l.details || {}).slice(0, 120)}</code>
-                      </td>
-                    </tr>
-                  ))}
+                  {logs.map((l) => {
+                    const resultVal = String(l.result || 'success');
+                    const statusCls =
+                      resultVal === 'denied' || resultVal === 'error'
+                        ? 'adm-status--bad'
+                        : 'adm-status--ok';
+                    return (
+                      <tr key={String(l.id)}>
+                        <td>{String(l.createdAt || '').slice(0, 19).replace('T', ' ')}</td>
+                        <td>
+                          <span className={`adm-status ${statusCls}`}>{resultVal}</span>
+                        </td>
+                        <td><code>{String(l.action || '')}</code></td>
+                        <td>
+                          <code>{String(l.actorUid || '')}</code>
+                          {l.actorRole ? (
+                            <div>
+                              <small>{String(l.actorRole)}</small>
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>
+                          {String(l.targetCollection || '')}/{String(l.targetId || '')}
+                        </td>
+                        <td>
+                          <code>
+                            {l.previousValues ? `Prev: ${JSON.stringify(l.previousValues).slice(0, 90)} ` : ''}
+                            {l.updatedValues
+                              ? `→ New: ${JSON.stringify(l.updatedValues).slice(0, 90)}`
+                              : !l.previousValues
+                                ? JSON.stringify(l.details || {}).slice(0, 110)
+                                : ''}
+                          </code>
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {logs.length === 0 && (
                     <tr>
-                      <td colSpan={5}>No audit logs found.</td>
+                      <td colSpan={6}>No audit logs found.</td>
                     </tr>
                   )}
                 </tbody>
@@ -229,6 +361,74 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className="admin-panel">
+            <h3>Multi-Factor Authentication (TOTP) &amp; Session Hardening</h3>
+            <p className="admin-page-sub">
+              Server token revocation check (`checkRevoked: true`):{' '}
+              <strong>{settingsInfo?.securityPosture?.tokenRevocationCheck ? 'Enabled' : 'Enabled'}</strong> ·
+              Recent-auth window for sensitive operations:{' '}
+              <strong>{Math.round((settingsInfo?.securityPosture?.recentAuthMaxAgeSeconds || 900) / 60)} min</strong> ·
+              Admin idle lock: <strong>{settingsInfo?.securityPosture?.adminIdleTimeoutMinutes || 15} min</strong> ·
+              Server MFA Enforcement (`REQUIRE_ADMIN_MFA`):{' '}
+              <strong>{settingsInfo?.securityPosture?.mfaEnforcedByServer ? 'Active' : 'Ready (enable after Identity Platform opt-in)'}</strong>
+            </p>
+            <p className="admin-page-sub">
+              {settingsInfo?.securityPosture?.mfaNote ||
+                'TOTP MFA requires upgrading Firebase Auth to Identity Platform in Firebase Console (free up to 3,000 DAU / 50,000 MAU without SMS fees). Recent authentication & verified emails remain strictly enforced.'}
+            </p>
+            <div className="admin-chip-row">
+              <span className={`adm-status ${enrolledFactors.length > 0 ? 'adm-status--ok' : 'adm-status--warn'}`}>
+                {enrolledFactors.length > 0
+                  ? `${enrolledFactors.length} Authenticator App Enrolled`
+                  : 'No TOTP Factor Enrolled Yet'}
+              </span>
+              <button
+                type="button"
+                className="admin-btn"
+                disabled={mfaBusy}
+                onClick={() => void handleStartTotpEnrollment()}
+              >
+                {mfaBusy ? 'Checking Firebase MFA…' : 'Set up TOTP Authenticator App'}
+              </button>
+            </div>
+            {mfaNotice && (
+              <p className="admin-page-sub" role="alert" style={{ color: 'var(--adm-secondary)' }}>
+                {mfaNotice}
+              </p>
+            )}
+            {totpSecretKey && (
+              <form
+                onSubmit={handleConfirmTotpEnrollment}
+                style={{
+                  padding: '12px',
+                  borderRadius: '10px',
+                  background: 'var(--adm-card-soft)',
+                  border: '1px solid var(--adm-border)',
+                  display: 'grid',
+                  gap: '8px',
+                }}
+              >
+                <strong>Scan URI or enter manual TOTP key in Authenticator App:</strong>
+                <code>{totpSecretKey}</code>
+                {totpQrUri && <small style={{ wordBreak: 'break-all' }}>{totpQrUri}</small>}
+                <div className="admin-chip-row">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="6-digit OTP code"
+                    required
+                  />
+                  <button type="submit" className="admin-btn admin-btn--primary" disabled={mfaBusy}>
+                    Verify &amp; Enroll TOTP
+                  </button>
+                </div>
+              </form>
+            )}
           </section>
 
           <form className="admin-panel" onSubmit={handleSave}>

@@ -2,11 +2,12 @@ import {
   enforceRateLimit,
   getFirebaseAdmin,
   hasFirebaseServerConfig,
-  isOwnerRole,
   jsonNoStore,
   parseAppRole,
   readJsonBody,
   requireAdminUser,
+  requireOwner,
+  requirePermission,
   sanitizePlainText,
   writeAuditLog,
 } from '../firebaseAdmin.js';
@@ -22,7 +23,7 @@ export async function handleAuditLogsGet(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requirePermission(request, admin, 'auditLogs:read');
   if ('response' in authRes) return authRes.response;
 
   const reqUrl = new URL(request.url, 'http://localhost');
@@ -94,6 +95,14 @@ export async function GET(request: Request): Promise<Response> {
         webhookConfigured: isRazorpayWebhookConfigured(),
         mode: razorpayEnv.mode,
       },
+      securityPosture: {
+        tokenRevocationCheck: true,
+        recentAuthMaxAgeSeconds: 900,
+        adminIdleTimeoutMinutes: 15,
+        mfaEnforcedByServer: process.env.REQUIRE_ADMIN_MFA === 'true',
+        mfaNote:
+          'Firebase TOTP MFA requires Firebase Authentication with Identity Platform opt-in in Firebase Console (free Spark quota up to 3,000 DAU / 50,000 MAU without SMS fees). Recent authentication (15m auth_time) and verified-email checks remain strictly enforced right now.',
+      },
       storageCapabilities: storageCaps,
     },
     200,
@@ -105,27 +114,22 @@ export async function POST(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend not configured.' }, 503);
   }
   const admin = getFirebaseAdmin();
-  const authRes = await requireAdminUser(request, admin, 'admin');
+  const authRes = await requireOwner(request, admin, {
+    requireRecentAuth: true,
+    maxAuthAgeSeconds: 900,
+  });
   if ('response' in authRes) return authRes.response;
 
   const { uid, role } = authRes.ctx;
-  if (!isOwnerRole(role)) {
-    return jsonNoStore(
-      {
-        ok: false,
-        code: 'OWNER_ROLE_REQUIRED',
-        message: 'Only the Store Owner may update core store and security settings.',
-      },
-      403,
-    );
-  }
-
   const limited = await enforceRateLimit(admin.db, `admin:settings:${uid}`, 20, 60);
   if (limited) return limited;
 
   const bodyRes = await readJsonBody(request, 8192);
   if ('response' in bodyRes) return bodyRes.response;
   const body = bodyRes.data;
+
+  const existingSnap = await admin.db.collection('siteContent').doc('settings').get();
+  const prevSettings = existingSnap.exists ? existingSnap.data() : {};
 
   const payload = {
     storeName: sanitizePlainText(body.storeName, 120) || 'Chitrayan · चित्रायन',
@@ -138,9 +142,17 @@ export async function POST(request: Request): Promise<Response> {
   await admin.db.collection('siteContent').doc('settings').set(payload, { merge: true });
   await writeAuditLog(admin.db, {
     actorUid: uid,
+    actorRole: role,
     action: 'admin.settings.update',
     targetCollection: 'siteContent',
     targetId: 'settings',
+    previousValues: {
+      storeName: prevSettings?.storeName ?? 'Chitrayan · चित्रायन',
+      maintenanceMode: Boolean(prevSettings?.maintenanceMode),
+      allowNewRegistrations: prevSettings?.allowNewRegistrations !== false,
+    },
+    updatedValues: payload,
+    result: 'success',
     details: payload,
   });
 

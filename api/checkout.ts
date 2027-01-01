@@ -2,7 +2,12 @@ import { POST as cancelPost } from './_lib/checkout/cancel.js';
 import { POST as createOrderPost } from './_lib/checkout/create-order.js';
 import { POST as reconcilePost } from './_lib/checkout/reconcile.js';
 import { POST as verifyPost } from './_lib/checkout/verify.js';
-import { jsonNoStore } from './_lib/firebaseAdmin.js';
+import {
+  enforceCorsAndCsrf,
+  handleCorsPreflight,
+  jsonNoStore,
+  withSecurityCorsHeaders,
+} from './_lib/firebaseAdmin.js';
 
 function resolveCheckoutAction(request: Request): string {
   const url = new URL(request.url, 'http://localhost');
@@ -12,21 +17,33 @@ function resolveCheckoutAction(request: Request): string {
   return (segments[segments.length - 1] || '').toLowerCase();
 }
 
+export async function OPTIONS(request: Request): Promise<Response> {
+  return handleCorsPreflight(request);
+}
+
 export async function POST(request: Request): Promise<Response> {
+  const corsErr = enforceCorsAndCsrf(request);
+  if (corsErr) return corsErr;
   const action = resolveCheckoutAction(request);
+  let response: Response;
   switch (action) {
     case 'create-order':
-      return createOrderPost(request);
+      response = await createOrderPost(request);
+      break;
     case 'verify':
-      return verifyPost(request);
+      response = await verifyPost(request);
+      break;
     case 'cancel':
-      return cancelPost(request);
+      response = await cancelPost(request);
+      break;
     case 'reconcile':
-      return reconcilePost(request);
+      response = await reconcilePost(request);
+      break;
     default:
-      return jsonNoStore(
+      response = jsonNoStore(
         { ok: false, code: 'CHECKOUT_ROUTE_NOT_FOUND', message: 'Unknown checkout endpoint.' },
         404,
       );
   }
+  return withSecurityCorsHeaders(request, response);
 }

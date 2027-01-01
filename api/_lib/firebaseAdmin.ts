@@ -11,6 +11,76 @@ import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
 export type AppRole = 'reader' | 'content_editor' | 'admin' | 'owner';
 export type AdminRequiredTier = 'staff' | 'admin' | 'owner';
+export type AdminPermission =
+  | 'books:read'
+  | 'books:write'
+  | 'story:write'
+  | 'media:write'
+  | 'content:write'
+  | 'reviews:moderate'
+  | 'analytics:read'
+  | 'users:read'
+  | 'users:manage'
+  | 'sessions:revoke'
+  | 'roles:manage'
+  | 'orders:read'
+  | 'orders:reconcile'
+  | 'orders:refund'
+  | 'coupons:manage'
+  | 'settings:manage'
+  | 'auditLogs:read';
+
+const ROLE_PERMISSIONS: Record<AppRole, ReadonlySet<AdminPermission>> = {
+  reader: new Set<AdminPermission>(),
+  content_editor: new Set<AdminPermission>([
+    'books:read',
+    'books:write',
+    'story:write',
+    'media:write',
+    'content:write',
+    'reviews:moderate',
+    'analytics:read',
+  ]),
+  admin: new Set<AdminPermission>([
+    'books:read',
+    'books:write',
+    'story:write',
+    'media:write',
+    'content:write',
+    'reviews:moderate',
+    'analytics:read',
+    'users:read',
+    'users:manage',
+    'sessions:revoke',
+    'orders:read',
+    'orders:reconcile',
+    'coupons:manage',
+    'auditLogs:read',
+  ]),
+  owner: new Set<AdminPermission>([
+    'books:read',
+    'books:write',
+    'story:write',
+    'media:write',
+    'content:write',
+    'reviews:moderate',
+    'analytics:read',
+    'users:read',
+    'users:manage',
+    'sessions:revoke',
+    'roles:manage',
+    'orders:read',
+    'orders:reconcile',
+    'orders:refund',
+    'coupons:manage',
+    'settings:manage',
+    'auditLogs:read',
+  ]),
+};
+
+export function hasPermission(role: AppRole, permission: AdminPermission): boolean {
+  return ROLE_PERMISSIONS[role]?.has(permission) ?? false;
+}
 
 export function parseAppRole(raw: unknown): AppRole {
   if (raw === 'owner' || raw === 'admin' || raw === 'content_editor') {
@@ -128,16 +198,128 @@ export function getFirebaseAdmin(): { app: App; auth: Auth; db: Firestore } {
   };
 }
 
-export function jsonNoStore<T>(data: T, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
-      Pragma: 'no-cache',
-      'X-Content-Type-Options': 'nosniff',
-    },
+function resolveAllowedCorsOrigin(request?: Request): string | null {
+  if (!request) return null;
+  const origin = (request.headers.get('origin') || '').trim();
+  if (!origin) return null;
+
+  const configuredOrigin = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  const vercelUrlOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL.trim()}` : '';
+  const staticAllowed = new Set(
+    [
+      'https://chitrayan-tau.vercel.app',
+      'https://chitryan.firebaseapp.com',
+      'https://chitryan.web.app',
+      configuredOrigin,
+      vercelUrlOrigin,
+    ].filter(Boolean),
+  );
+
+  if (staticAllowed.has(origin)) return origin;
+
+  // Allow HTTPS Chitrayan Vercel preview URLs and local dev hosts outside production builds.
+  if (/^https:\/\/chitrayan[a-z0-9-]*\.vercel\.app$/i.test(origin)) {
+    return origin;
+  }
+  if (
+    process.env.VERCEL_ENV !== 'production' &&
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d{2,5})?$/i.test(origin)
+  ) {
+    return origin;
+  }
+
+  return null;
+}
+
+export function enforceCorsAndCsrf(request: Request): Response | null {
+  const origin = (request.headers.get('origin') || '').trim();
+  const method = (request.method || 'GET').toUpperCase();
+  const isMutating = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+
+  if (origin) {
+    const allowed = resolveAllowedCorsOrigin(request);
+    if (!allowed) {
+      return jsonNoStore<ErrorPayload>(
+        {
+          ok: false,
+          code: 'CORS_ORIGIN_DENIED',
+          message: 'Cross-origin request denied by server CORS policy.',
+        },
+        403,
+      );
+    }
+  } else if (isMutating) {
+    const fetchSite = (request.headers.get('sec-fetch-site') || '').trim().toLowerCase();
+    if (fetchSite === 'cross-site') {
+      return jsonNoStore<ErrorPayload>(
+        {
+          ok: false,
+          code: 'CSRF_ORIGIN_DENIED',
+          message: 'Cross-site state-changing request rejected.',
+        },
+        403,
+      );
+    }
+  }
+
+  return null;
+}
+
+export function handleCorsPreflight(request: Request): Response {
+  const origin = (request.headers.get('origin') || '').trim();
+  const allowed = resolveAllowedCorsOrigin(request);
+  if (origin && !allowed) {
+    return jsonNoStore<ErrorPayload>(
+      {
+        ok: false,
+        code: 'CORS_ORIGIN_DENIED',
+        message: 'Origin not allowed.',
+      },
+      403,
+    );
+  }
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept',
+    'Access-Control-Max-Age': '600',
+    'Cache-Control': 'private, no-store',
+    Vary: 'Origin',
+  };
+  if (allowed) {
+    headers['Access-Control-Allow-Origin'] = allowed;
+  }
+  return new Response(null, { status: 204, headers });
+}
+
+export function withSecurityCorsHeaders(request: Request, response: Response): Response {
+  const allowedOrigin = resolveAllowedCorsOrigin(request);
+  if (!allowedOrigin) return response;
+  const nextHeaders = new Headers(response.headers);
+  nextHeaders.set('Access-Control-Allow-Origin', allowedOrigin);
+  nextHeaders.set('Vary', 'Origin');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: nextHeaders,
   });
+}
+
+export function jsonNoStore<T>(data: T, status = 200, request?: Request): Response {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+    Pragma: 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    Vary: 'Origin',
+  };
+  const allowedOrigin = resolveAllowedCorsOrigin(request);
+  if (allowedOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowedOrigin;
+  }
+  return new Response(JSON.stringify(data), { status, headers });
 }
 
 export function extractBearerToken(request: Request): string | null {
@@ -159,7 +341,7 @@ export function getClientIp(request: Request): string {
  * Verifies the Firebase ID Token server-side (`checkRevoked = true`) and resolves the
  * authoritative role from `users/{uid}` in Firestore (never trusting client claims alone).
  */
-export async function requireAuthUser(
+export async function requireAuthentication(
   request: Request,
   admin: { auth: Auth; db: Firestore },
 ): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
@@ -169,6 +351,7 @@ export async function requireAuthUser(
       response: jsonNoStore<ErrorPayload>(
         { ok: false, code: 'UNAUTHORIZED', message: 'Please sign in to continue.' },
         401,
+        request,
       ),
     };
   }
@@ -188,6 +371,7 @@ export async function requireAuthUser(
           message: 'Your session expired or was revoked. Please sign in again.',
         },
         401,
+        request,
       ),
     };
   }
@@ -201,6 +385,7 @@ export async function requireAuthUser(
       response: jsonNoStore<ErrorPayload>(
         { ok: false, code: 'ACCOUNT_DISABLED', message: 'This account has been disabled.' },
         403,
+        request,
       ),
     };
   }
@@ -224,12 +409,81 @@ export async function requireAuthUser(
   };
 }
 
-export async function requireAdminUser(
+export async function requireAuthUser(
   request: Request,
   admin: { auth: Auth; db: Firestore },
-  requiredTier: AdminRequiredTier = 'admin',
 ): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
-  const authRes = await requireAuthUser(request, admin);
+  return requireAuthentication(request, admin);
+}
+
+export function requireVerifiedEmail(ctx: AuthenticatedContext, request?: Request): Response | null {
+  if (!ctx.emailVerified) {
+    return jsonNoStore<ErrorPayload>(
+      {
+        ok: false,
+        code: 'EMAIL_VERIFICATION_REQUIRED',
+        message: 'Verify your administrator email before accessing admin controls.',
+      },
+      403,
+      request,
+    );
+  }
+  return null;
+}
+
+export function requireRecentAuth(
+  ctx: AuthenticatedContext,
+  maxAgeSeconds = 900,
+  request?: Request,
+): Response | null {
+  const authTimeSec = Number(ctx.token.auth_time || 0);
+  const ageSec = Math.floor(Date.now() / 1000) - authTimeSec;
+  if (!authTimeSec || !Number.isFinite(ageSec) || ageSec > maxAgeSeconds) {
+    return jsonNoStore<ErrorPayload>(
+      {
+        ok: false,
+        code: 'RECENT_AUTH_REQUIRED',
+        message: 'Please sign in again before performing this sensitive administrative action.',
+      },
+      401,
+      request,
+    );
+  }
+  return null;
+}
+
+export function requireMfaIfEnforced(ctx: AuthenticatedContext, request?: Request): Response | null {
+  if (process.env.REQUIRE_ADMIN_MFA !== 'true') {
+    return null;
+  }
+  const secondFactor = (ctx.token.firebase as { sign_in_second_factor?: string } | undefined)
+    ?.sign_in_second_factor;
+  if (!secondFactor) {
+    return jsonNoStore<ErrorPayload>(
+      {
+        ok: false,
+        code: 'MFA_REQUIRED',
+        message: 'Multi-factor authentication (TOTP) is required before accessing production admin controls.',
+      },
+      403,
+      request,
+    );
+  }
+  return null;
+}
+
+export interface AdminGuardOptions {
+  requireRecentAuth?: boolean;
+  maxAuthAgeSeconds?: number;
+}
+
+export async function requirePermission(
+  request: Request,
+  admin: { auth: Auth; db: Firestore },
+  permission: AdminPermission,
+  opts?: AdminGuardOptions,
+): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
+  const authRes = await requireAuthentication(request, admin);
   if ('response' in authRes) return authRes;
 
   const { ctx } = authRes;
@@ -242,40 +496,80 @@ export async function requireAdminUser(
       response: jsonNoStore<ErrorPayload>(
         { ok: false, code: 'FORBIDDEN', message: 'Administrator privileges required.' },
         403,
+        request,
       ),
     };
   }
 
-  if (!ctx.emailVerified) {
+  const verifiedErr = requireVerifiedEmail(ctx, request);
+  if (verifiedErr) return { response: verifiedErr };
+
+  const mfaErr = requireMfaIfEnforced(ctx, request);
+  if (mfaErr) return { response: mfaErr };
+
+  if (!hasPermission(ctx.role, permission)) {
+    const ownerOnly = permission === 'roles:manage' || permission === 'orders:refund' || permission === 'settings:manage';
+    await writeAuditLog(admin.db, {
+      actorUid: ctx.uid,
+      actorRole: ctx.role,
+      action: 'admin.permission.denied',
+      targetCollection: 'permissions',
+      targetId: permission,
+      result: 'denied',
+      details: { requiredPermission: permission },
+    });
     return {
       response: jsonNoStore<ErrorPayload>(
         {
           ok: false,
-          code: 'EMAIL_VERIFICATION_REQUIRED',
-          message: 'Verify your administrator email before accessing admin controls.',
+          code: ownerOnly ? 'OWNER_ROLE_REQUIRED' : 'INSUFFICIENT_ADMIN_ROLE',
+          message: ownerOnly
+            ? 'Only the verified Store Owner may perform this operation.'
+            : 'Your editorial role does not permit access to this administrative resource.',
         },
         403,
+        request,
       ),
     };
   }
 
-  if (!roleMeetsTier(ctx.role, requiredTier)) {
-    return {
-      response: jsonNoStore<ErrorPayload>(
-        {
-          ok: false,
-          code: requiredTier === 'owner' ? 'OWNER_ROLE_REQUIRED' : 'INSUFFICIENT_ADMIN_ROLE',
-          message:
-            requiredTier === 'owner'
-              ? 'Only the verified Store Owner may perform this operation.'
-              : 'Your editorial role does not permit access to this administrative resource.',
-        },
-        403,
-      ),
-    };
+  if (opts?.requireRecentAuth) {
+    const recentErr = requireRecentAuth(ctx, opts.maxAuthAgeSeconds ?? 900, request);
+    if (recentErr) return { response: recentErr };
   }
 
   return { ctx };
+}
+
+export async function requireAdmin(
+  request: Request,
+  admin: { auth: Auth; db: Firestore },
+  opts?: AdminGuardOptions,
+): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
+  return requirePermission(request, admin, 'users:read', opts);
+}
+
+export async function requireOwner(
+  request: Request,
+  admin: { auth: Auth; db: Firestore },
+  opts?: AdminGuardOptions,
+): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
+  return requirePermission(request, admin, 'roles:manage', opts);
+}
+
+export async function requireAdminUser(
+  request: Request,
+  admin: { auth: Auth; db: Firestore },
+  requiredTier: AdminRequiredTier = 'admin',
+  opts?: AdminGuardOptions,
+): Promise<{ ctx: AuthenticatedContext } | { response: Response }> {
+  const permission: AdminPermission =
+    requiredTier === 'owner'
+      ? 'roles:manage'
+      : requiredTier === 'admin'
+        ? 'users:read'
+        : 'books:read';
+  return requirePermission(request, admin, permission, opts);
 }
 
 /**
@@ -332,13 +626,39 @@ export async function enforceRateLimit(
   }
 }
 
+const SENSITIVE_AUDIT_KEY_PATTERN =
+  /password|token|secret|privateKey|authorization|cookie|otp|pin|cvv|signature/i;
+
+function sanitizeAuditValue(val: unknown, depth = 0): unknown {
+  if (val === null || val === undefined || depth > 4) return val ?? null;
+  if (typeof val === 'string') return val.slice(0, 400);
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  if (Array.isArray(val)) return val.slice(0, 20).map((item) => sanitizeAuditValue(item, depth + 1));
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (SENSITIVE_AUDIT_KEY_PATTERN.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeAuditValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(val).slice(0, 120);
+}
+
 export async function writeAuditLog(
   db: Firestore,
   entry: {
     actorUid: string;
+    actorRole?: AppRole | string;
     action: string;
     targetCollection: string;
     targetId: string;
+    previousValues?: Record<string, unknown> | null;
+    updatedValues?: Record<string, unknown> | null;
+    result?: 'success' | 'denied' | 'error';
     details?: Record<string, unknown>;
   },
 ): Promise<void> {
@@ -347,14 +667,20 @@ export async function writeAuditLog(
     await db.collection('auditLogs').doc(id).set({
       id,
       actorUid: entry.actorUid,
+      actorRole: entry.actorRole ?? null,
       action: entry.action,
       targetCollection: entry.targetCollection,
       targetId: entry.targetId,
-      details: entry.details ?? {},
+      previousValues: entry.previousValues ? sanitizeAuditValue(entry.previousValues) : null,
+      updatedValues: entry.updatedValues ? sanitizeAuditValue(entry.updatedValues) : null,
+      result: entry.result ?? 'success',
+      details: sanitizeAuditValue(entry.details ?? {}),
       createdAt: new Date().toISOString(),
     });
   } catch (err) {
-    console.error('[api/auditLog] write failed', err);
+    console.error('[api/auditLog] write failed', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
   }
 }
 

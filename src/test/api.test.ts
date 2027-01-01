@@ -13,7 +13,8 @@ interface MockDocNode {
 }
 
 const storeMap = new Map<string, MockDocNode>();
-const authUsers = new Map<string, { uid: string; email: string; emailVerified: boolean; name: string; disabled?: boolean }>();
+const authUsers = new Map<string, { uid: string; email: string; emailVerified: boolean; name: string; disabled?: boolean; secondFactor?: string | null }>();
+const revokedUids = new Set<string>();
 let rzpOrdersCreated: Array<Record<string, unknown>> = [];
 const rzpPaymentsById = new Map<string, Record<string, unknown>>();
 let currentAuthTimeOffsetSec = 10;
@@ -21,9 +22,11 @@ let currentAuthTimeOffsetSec = 10;
 function resetFirebaseMockState() {
   storeMap.clear();
   authUsers.clear();
+  revokedUids.clear();
   rzpOrdersCreated = [];
   rzpPaymentsById.clear();
   currentAuthTimeOffsetSec = 10;
+  delete process.env.REQUIRE_ADMIN_MFA;
 
   authUsers.set('token-user-a', {
     uid: USER_A_UID,
@@ -305,16 +308,23 @@ vi.mock('firebase-admin/app', () => ({
 
 vi.mock('firebase-admin/auth', () => ({
   getAuth: () => ({
-    async verifyIdToken(token: string) {
+    async verifyIdToken(token: string, checkRevoked = false) {
       const u = authUsers.get(token);
       if (!u) throw new Error('Invalid Firebase ID token');
+      if (checkRevoked && revokedUids.has(u.uid)) {
+        throw new Error('Firebase ID token has been revoked');
+      }
       return {
         uid: u.uid,
         email: u.email,
         email_verified: u.emailVerified,
         name: u.name,
         auth_time: Math.floor(Date.now() / 1000) - currentAuthTimeOffsetSec,
+        firebase: u.secondFactor ? { sign_in_second_factor: u.secondFactor } : {},
       };
+    },
+    async revokeRefreshTokens(uid: string) {
+      revokedUids.add(uid);
     },
     async deleteUser(uid: string) {
       for (const [k, v] of authUsers.entries()) {
@@ -384,6 +394,7 @@ import { GET as storeGet, POST as storePost } from '../../api/store.js';
 import {
   DELETE as adminDispatchDelete,
   GET as adminDispatchGet,
+  OPTIONS as adminDispatchOptions,
   PATCH as adminDispatchPatch,
   POST as adminDispatchPost,
 } from '../../api/admin.js';
@@ -765,8 +776,9 @@ describe('Firebase + Vercel API Security, Checkout, Webhooks, Protected Assets &
     storeMap.set(`rateLimits/create-order:u:${USER_A_UID}`, {
       data: { key: `create-order:u:${USER_A_UID}`, hits: 15, resetAtMs: Date.now() + 60000 },
     });
-    // Re-enable User A first to isolate rate limit check
+    // Re-enable User A first (simulating fresh re-login) to isolate rate limit check
     storeMap.get(`users/${USER_A_UID}`)!.data.disabled = false;
+    revokedUids.delete(USER_A_UID);
     const rlRes = await createOrderPost(
       new Request('http://localhost/api/checkout/create-order', {
         method: 'POST',
@@ -1043,6 +1055,147 @@ describe('Firebase + Vercel API Security, Checkout, Webhooks, Protected Assets &
       }),
     );
     expect(auditLogsRes.status).toBe(200);
-    expect((await auditLogsRes.json()).auditLogs.length).toBeGreaterThan(0);
+    const logsBody = await auditLogsRes.json();
+    expect(logsBody.auditLogs.length).toBeGreaterThan(0);
+    expect(logsBody.auditLogs[0]).toHaveProperty('result');
+
+    // Clear User A revocation from earlier role-change test before next test block if needed
+    revokedUids.delete(USER_A_UID);
+  });
+
+  it('enforces recent auth, owner-only refunds, restricted CORS/CSRF, token revocation, MFA enforcement, and secret-free audit logs', async () => {
+    // 1. CORS & CSRF origin enforcement (deny unknown origin 403, allow Vercel preview / localhost origin)
+    const badCors = await adminDispatchOptions(
+      new Request('http://localhost/api/admin/overview', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://evil-attacker.example' },
+      }),
+    );
+    expect(badCors.status).toBe(403);
+    expect(
+      (
+        await adminDispatchPost(
+          new Request('http://localhost/api/admin/books', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer token-owner',
+              Origin: 'https://evil-attacker.example',
+            },
+            body: JSON.stringify({ slug: 'x' }),
+          }),
+        )
+      ).status,
+    ).toBe(403);
+
+    const goodOriginRes = await adminDispatchGet(
+      new Request('http://localhost/api/admin/overview', {
+        headers: {
+          Authorization: 'Bearer token-owner',
+          Origin: 'https://chitrayan-tau.vercel.app',
+        },
+      }),
+    );
+    expect(goodOriginRes.status).toBe(200);
+    expect(goodOriginRes.headers.get('access-control-allow-origin')).toBe('https://chitrayan-tau.vercel.app');
+    expect(goodOriginRes.headers.get('x-frame-options')).toBe('DENY');
+
+    // 2. Owner-only refunds & recent auth check (`auth_time <= 900s`)
+    storeMap.set('orders/ord-refund-test', {
+      data: {
+        id: 'ord-refund-test',
+        uid: USER_A_UID,
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        amountPaise: 4900,
+        status: 'paid',
+        providerOrderId: 'order_fb_ref',
+        providerPaymentId: 'pay_fb_ref',
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const adminRefundDenied = await adminDispatchPost(
+      new Request('http://localhost/api/admin/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({ action: 'refund', orderId: 'ord-refund-test', reason: 'Test' }),
+      }),
+    );
+    expect(adminRefundDenied.status).toBe(403);
+    expect((await adminRefundDenied.json()).code).toBe('OWNER_ROLE_REQUIRED');
+
+    // Stale auth_time (>15 min) rejected 401 RECENT_AUTH_REQUIRED for Owner refund / role change / security settings
+    currentAuthTimeOffsetSec = 1200;
+    const staleRefund = await adminDispatchPost(
+      new Request('http://localhost/api/admin/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({ action: 'refund', orderId: 'ord-refund-test', reason: 'Test' }),
+      }),
+    );
+    expect(staleRefund.status).toBe(401);
+    expect((await staleRefund.json()).code).toBe('RECENT_AUTH_REQUIRED');
+
+    const staleSettings = await adminDispatchPost(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({ maintenanceMode: true }),
+      }),
+    );
+    expect(staleSettings.status).toBe(401);
+
+    currentAuthTimeOffsetSec = 10;
+    const freshSettings = await adminDispatchPost(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({ storeName: 'Chitrayan', maintenanceMode: false, allowNewRegistrations: true }),
+      }),
+    );
+    expect(freshSettings.status).toBe(200);
+
+    // 3. Immediate token revocation effect (`revoke_sessions` rejects subsequent requests 401 INVALID_SESSION)
+    const revSess = await adminDispatchPost(
+      new Request('http://localhost/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({ action: 'revoke_sessions', targetUid: EDITOR_UID }),
+      }),
+    );
+    expect(revSess.status).toBe(200);
+    const revokedEditorCall = await adminDispatchGet(
+      new Request('http://localhost/api/admin/overview', {
+        headers: { Authorization: 'Bearer token-editor' },
+      }),
+    );
+    expect(revokedEditorCall.status).toBe(401);
+    expect((await revokedEditorCall.json()).code).toBe('INVALID_SESSION');
+
+    // 4. REQUIRE_ADMIN_MFA=true blocks non-MFA tokens 403 and allows TOTP second-factor tokens 200
+    process.env.REQUIRE_ADMIN_MFA = 'true';
+    const noMfaRes = await adminDispatchGet(
+      new Request('http://localhost/api/admin/overview', {
+        headers: { Authorization: 'Bearer token-owner' },
+      }),
+    );
+    expect(noMfaRes.status).toBe(403);
+    expect((await noMfaRes.json()).code).toBe('MFA_REQUIRED');
+
+    authUsers.get('token-owner')!.secondFactor = 'totp';
+    const mfaOkRes = await adminDispatchGet(
+      new Request('http://localhost/api/admin/overview', {
+        headers: { Authorization: 'Bearer token-owner' },
+      }),
+    );
+    expect(mfaOkRes.status).toBe(200);
+    delete process.env.REQUIRE_ADMIN_MFA;
+
+    // 5. Audit log secret redaction check
+    const auditLogs = Array.from(storeMap.entries())
+      .filter(([k]) => k.startsWith('auditLogs/'))
+      .map(([, v]) => JSON.stringify(v.data));
+    expect(auditLogs.some((s) => s.includes('"previousValues"'))).toBe(true);
+    expect(auditLogs.every((s) => !s.includes('BEGIN PRIVATE KEY') && !s.includes('rzp_secret'))).toBe(true);
   });
 });
