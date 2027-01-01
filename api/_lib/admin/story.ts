@@ -1,4 +1,15 @@
-import { SAMUDRA_PREVIEW_PAGES_SEED, SAMUDRA_PROTECTED_PAGES_SEED } from '../catalogueSeed.js';
+import crypto from 'node:crypto';
+import {
+  SAMUDRA_CHAPTERS_SEED,
+  SAMUDRA_PREVIEW_PAGES_SEED,
+  SAMUDRA_PROTECTED_PAGES_SEED,
+} from '../catalogueSeed.js';
+import {
+  applySamudra27Migration,
+  previewSamudra27Migration,
+  rollbackSamudra27Migration,
+  type StoryTextBlock,
+} from '../samudra27Edition.js';
 import {
   ASSET_FILE_PATTERN,
   enforceRateLimit,
@@ -9,6 +20,7 @@ import {
   requireAdminUser,
   sanitizePlainText,
   sanitizeSafeUrl,
+  signProtectedAssetUrl,
   SLUG_PATTERN,
   writeAuditLog,
 } from '../firebaseAdmin.js';
@@ -20,13 +32,16 @@ export interface StoryPageDraftItem {
   tier: 'preview' | 'protected';
   chapterId: string | null;
   chapterTitle: string;
+  sectionLabel: string | null;
   hindiTitle: string;
   englishSubtitle: string | null;
+  blocks: StoryTextBlock[];
   hindiText: string;
   englishText: string | null;
   characterName: string | null;
   characterDialogue: string | null;
   imagePath: string | null;
+  previewUrl?: string | null;
   secondaryImagePath: string | null;
   assetFileName: string | null;
   pdfFileName: string | null;
@@ -70,14 +85,28 @@ function sanitizeStoryPage(raw: Record<string, unknown>, fallbackNum: number, sa
   const rawAsset = typeof raw.assetFileName === 'string' ? raw.assetFileName.trim() : '';
   const assetFileName = rawAsset && ASSET_FILE_PATTERN.test(rawAsset) ? rawAsset : tier === 'protected' ? `${pageId}.webp` : null;
 
+  const blocks: StoryTextBlock[] = Array.isArray(raw.blocks)
+    ? raw.blocks
+        .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+        .map((b) => {
+          const text = sanitizePlainText(b.text, 2000);
+          const speaker = sanitizePlainText(b.speaker, 80);
+          return speaker ? { text, speaker } : { text };
+        })
+        .filter((b) => b.text.length > 0)
+        .slice(0, 30)
+    : [];
+
   return {
     pageId,
     pageNumber: pageNum,
     tier,
     chapterId: sanitizePlainText(raw.chapterId, 64) || null,
     chapterTitle: sanitizePlainText(raw.chapterTitle, 120),
+    sectionLabel: sanitizePlainText(raw.sectionLabel ?? raw.chapter, 80) || null,
     hindiTitle: sanitizePlainText(raw.hindiTitle, 160),
     englishSubtitle: sanitizePlainText(raw.englishSubtitle, 160) || null,
+    blocks,
     hindiText: sanitizePlainText(raw.hindiText, 4000),
     englishText: sanitizePlainText(raw.englishText, 4000) || null,
     characterName: sanitizePlainText(raw.characterName, 80) || null,
@@ -92,67 +121,6 @@ function sanitizeStoryPage(raw: Record<string, unknown>, fallbackNum: number, sa
     layout,
     typography,
     audioAssetPath: sanitizeSafeUrl(raw.audioAssetPath),
-  };
-}
-
-function buildExtendedSamudraPreview(existingPages: StoryPageDraftItem[], diskAssets: Set<string>) {
-  // Strictly preserve existing pages 1..8 unchanged; add/align 9..26 Lanka placeholders & 27 Ram Setu epilogue.
-  const preservedFirst8 = existingPages
-    .filter((p) => p.pageNumber >= 1 && p.pageNumber <= 8)
-    .sort((a, b) => a.pageNumber - b.pageNumber);
-
-  const lankaChapters = Array.from({ length: 18 }, (_, i) => {
-    const pageNumber = 9 + i;
-    const pageId = `page-${String(pageNumber).padStart(2, '0')}`;
-    const existing = existingPages.find((p) => p.pageNumber === pageNumber);
-    const assetName = `${pageId}.webp`;
-    return {
-      pageNumber,
-      pageId,
-      tier: 'protected' as const,
-      chapterTitle: existing?.chapterTitle || `Lanka Chapter — Page ${pageNumber}`,
-      hindiTitle: existing?.hindiTitle || `लंका अध्याय · पृष्ठ ${pageNumber}`,
-      englishSubtitle: existing?.englishSubtitle || `Crossing & Lanka Sequence (${pageNumber})`,
-      hindiText: existing?.hindiText || '',
-      assetFileName: existing?.assetFileName || assetName,
-      assetPresentOnDisk: diskAssets.has(existing?.assetFileName || assetName),
-      source: existing?.hindiText ? 'existing_preserved' : 'awaiting_manuscript_asset',
-    };
-  });
-
-  const existing10AsEpilogue = existingPages.find((p) => p.pageNumber === 10);
-  const existing27 = existingPages.find((p) => p.pageNumber === 27);
-  const ramSetuSource = existing27 || existing10AsEpilogue;
-  const epilogueAsset = existing27?.assetFileName || 'page-27.webp';
-
-  return {
-    bookSlug: 'samudra-ke-us-paar',
-    pricePaise: 4900,
-    totalPages: 27,
-    samplePageCount: 3,
-    protectedRange: '4-27',
-    preservedPagesCount: preservedFirst8.length,
-    lankaSequencePagesCount: lankaChapters.length,
-    missingAssetsCount: lankaChapters.filter((p) => !p.assetPresentOnDisk).length + (diskAssets.has(epilogueAsset) ? 0 : 1),
-    planSummary: [
-      `Pages 1–3 remain Free Preview (${preservedFirst8.filter((p) => p.pageNumber <= 3).length} present).`,
-      `Pages 4–8 remain unchanged protected Jamvant spreads (${preservedFirst8.filter((p) => p.pageNumber >= 4).length} present).`,
-      'Pages 9–26 hold the extended Lanka story arc (preserving supplied edits & linking page-09..page-26.webp without inventing missing images).',
-      'Page 27 becomes the Ram Setu epilogue (carrying epilogue narration cleanly while preserving user entitlements, bookmarks, and reading history).',
-    ],
-    preservedFirst8,
-    lankaPages: lankaChapters,
-    epiloguePage27: {
-      pageNumber: 27,
-      pageId: 'page-27',
-      tier: 'protected' as const,
-      chapterTitle: 'Ram Setu Epilogue',
-      hindiTitle: ramSetuSource?.hindiTitle || 'सागर के उस पार सेतु',
-      englishSubtitle: ramSetuSource?.englishSubtitle || 'The bridge across the sea',
-      hindiText: ramSetuSource?.hindiText || '',
-      assetFileName: epilogueAsset,
-      assetPresentOnDisk: diskAssets.has(epilogueAsset),
-    },
   };
 }
 
@@ -171,14 +139,21 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const { db } = admin;
-  const [bookSnap, draftSnap, draftPagesSnap, chaptersSnap, prevSnap, protSnap] = await Promise.all([
+  const { uid } = authRes.ctx;
+  const [bookSnap, draftSnap, draftPagesSnap, chaptersSnap, prevSnap, protSnap, snapList, diskFiles] = await Promise.all([
     db.collection('books').doc(bookSlug).get(),
     db.collection('bookDrafts').doc(bookSlug).get(),
     db.collection('bookDrafts').doc(bookSlug).collection('storyPages').orderBy('pageNumber', 'asc').get(),
     db.collection('books').doc(bookSlug).collection('chapters').orderBy('order', 'asc').get(),
     db.collection('books').doc(bookSlug).collection('previewPages').orderBy('pageNumber', 'asc').get(),
     db.collection('protectedBooks').doc(bookSlug).collection('pages').orderBy('pageNumber', 'asc').get(),
+    db.collection('bookVersions').doc(bookSlug).collection('snapshots').orderBy('createdAt', 'desc').limit(15).get().catch(() => null),
+    inspectBundledMediaFiles().catch(() => []),
   ]);
+
+  const protectedOnDisk = new Set(
+    diskFiles.filter((f) => f.tier === 'protected' && f.folder === bookSlug).map((f) => f.fileName),
+  );
 
   const samplePageCount = Number(bookSnap.data()?.samplePageCount ?? 3);
   const publishedPages: StoryPageDraftItem[] = [
@@ -194,12 +169,41 @@ export async function GET(request: Request): Promise<Response> {
           ...SAMUDRA_PROTECTED_PAGES_SEED.map((p) => sanitizeStoryPage({ ...p, tier: 'protected' }, p.pageNumber, 3)),
         ];
 
-  const pages =
+  const basePages =
     !draftPagesSnap.empty
       ? draftPagesSnap.docs.map((d) => sanitizeStoryPage(d.data() as Record<string, unknown>, 1, samplePageCount))
       : fallbackSeeded;
 
-  const chapters = chaptersSnap.docs.map((d) => d.data() as ChapterItem);
+  const pages = basePages.map((p) => {
+    const signedPreview =
+      p.tier === 'protected' && p.assetFileName && protectedOnDisk.has(p.assetFileName)
+        ? signProtectedAssetUrl({ bookSlug, fileName: p.assetFileName, uid, mode: 'inline', ttlSeconds: 300 })
+        : null;
+    return {
+      ...p,
+      previewUrl: signedPreview || p.imagePath || null,
+    };
+  });
+
+  const chapters =
+    !chaptersSnap.empty
+      ? (chaptersSnap.docs.map((d) => d.data()) as ChapterItem[])
+      : bookSlug === 'samudra-ke-us-paar'
+        ? SAMUDRA_CHAPTERS_SEED
+        : [];
+
+  const snapshots = snapList
+    ? snapList.docs.map((d) => {
+        const s = d.data();
+        return {
+          snapshotId: d.id,
+          createdAt: String(s.createdAt || ''),
+          actorUid: String(s.actorUid || ''),
+          reason: String(s.reason || 'publish'),
+          pageCount: Number(s.pageCount || 0),
+        };
+      })
+    : [];
 
   return jsonNoStore(
     {
@@ -210,6 +214,7 @@ export async function GET(request: Request): Promise<Response> {
       draftMeta: draftSnap.exists ? draftSnap.data() : null,
       pages,
       chapters,
+      snapshots,
     },
     200,
   );
@@ -246,111 +251,70 @@ export async function POST(request: Request): Promise<Response> {
   const samplePageCount = Number(bookSnap.data()?.samplePageCount ?? 3);
   const nowIso = new Date().toISOString();
 
-  if (action === 'preview_extended_samudra' || action === 'apply_extended_samudra') {
+  if (action === 'preview_extended_samudra' || action === 'apply_extended_samudra' || action === 'rollback_extended_samudra') {
     if (bookSlug !== 'samudra-ke-us-paar') {
       return jsonNoStore({ ok: false, code: 'INVALID_TARGET', message: 'Extended migrator applies to samudra-ke-us-paar.' }, 400);
     }
-    const [prevSnap, protSnap, draftPagesSnap, mediaFiles] = await Promise.all([
-      db.collection('books').doc(bookSlug).collection('previewPages').orderBy('pageNumber', 'asc').get(),
-      db.collection('protectedBooks').doc(bookSlug).collection('pages').orderBy('pageNumber', 'asc').get(),
-      db.collection('bookDrafts').doc(bookSlug).collection('storyPages').orderBy('pageNumber', 'asc').get(),
-      inspectBundledMediaFiles(),
-    ]);
-
-    const existingPages = (
-      !draftPagesSnap.empty
-        ? draftPagesSnap.docs.map((d) => sanitizeStoryPage(d.data() as Record<string, unknown>, 1, 3))
-        : [
-            ...prevSnap.docs.map((d) => sanitizeStoryPage({ ...d.data(), tier: 'preview' }, 1, 3)),
-            ...protSnap.docs.map((d) => sanitizeStoryPage({ ...d.data(), tier: 'protected' }, 4, 3)),
-          ]
-    ).sort((a, b) => a.pageNumber - b.pageNumber);
-
-    const diskProtectedSet = new Set(
-      mediaFiles.filter((f) => f.tier === 'protected' && f.folder === 'samudra-ke-us-paar').map((f) => f.fileName),
-    );
-    const plan = buildExtendedSamudraPreview(existingPages, diskProtectedSet);
-
     if (action === 'preview_extended_samudra') {
+      const plan = await previewSamudra27Migration(db);
       return jsonNoStore({ ok: true, preview: plan }, 200);
     }
+    if (action === 'rollback_extended_samudra') {
+      const rb = await rollbackSamudra27Migration(db, uid);
+      return jsonNoStore({ ok: true, rolledBack: true, restoredUsers: rb.restoredUsers }, 200);
+    }
 
-    // Apply safely into bookDrafts + chapters + book plannedExtendedPages metadata (never erasing existing pages 1..8 or purchases/bookmarks!)
-    const stagedPages: StoryPageDraftItem[] = [
-      ...plan.preservedFirst8.map((p) => sanitizeStoryPage(p as unknown as Record<string, unknown>, p.pageNumber, 3)),
-      ...plan.lankaPages.map((lp) =>
-        sanitizeStoryPage(
-          {
-            pageNumber: lp.pageNumber,
-            tier: 'protected',
-            chapterId: 'lanka-arc',
-            chapterTitle: lp.chapterTitle,
-            hindiTitle: lp.hindiTitle,
-            englishSubtitle: lp.englishSubtitle,
-            hindiText: lp.hindiText,
-            assetFileName: lp.assetFileName,
-            pdfFileName: 'samudra-ke-us-paar.pdf',
-            altText: lp.chapterTitle,
-          },
-          lp.pageNumber,
-          3,
-        ),
-      ),
-      sanitizeStoryPage(
-        {
-          pageNumber: 27,
-          tier: 'protected',
-          chapterId: 'ram-setu-epilogue',
-          chapterTitle: plan.epiloguePage27.chapterTitle,
-          hindiTitle: plan.epiloguePage27.hindiTitle,
-          englishSubtitle: plan.epiloguePage27.englishSubtitle,
-          hindiText: plan.epiloguePage27.hindiText,
-          assetFileName: plan.epiloguePage27.assetFileName,
-          pdfFileName: 'samudra-ke-us-paar.pdf',
-          layout: 'epilogue',
-          altText: plan.epiloguePage27.englishSubtitle || 'Ram Setu Epilogue',
-        },
-        27,
-        3,
-      ),
-    ];
+    const res = await applySamudra27Migration(db, uid);
+    return jsonNoStore(
+      {
+        ok: true,
+        appliedToDraft: true,
+        pages: res.pages,
+        chapters: res.chapters,
+        migratedProgressCount: res.migratedProgressCount,
+        migratedBookmarksCount: res.migratedBookmarksCount,
+      },
+      200,
+    );
+  }
 
+  if (action === 'restore_snapshot') {
+    const snapshotId = typeof body.snapshotId === 'string' ? body.snapshotId.trim() : '';
+    if (!snapshotId) {
+      return jsonNoStore({ ok: false, code: 'MISSING_SNAPSHOT_ID', message: 'snapshotId required.' }, 400);
+    }
+    const snapDoc = await db.collection('bookVersions').doc(bookSlug).collection('snapshots').doc(snapshotId).get();
+    if (!snapDoc.exists) {
+      return jsonNoStore({ ok: false, code: 'SNAPSHOT_NOT_FOUND', message: 'Version snapshot not found.' }, 404);
+    }
+    const snapData = snapDoc.data()!;
+    const snapPages = Array.isArray(snapData.pages) ? snapData.pages : [];
+    const snapChapters = Array.isArray(snapData.chapters) ? snapData.chapters : [];
+
+    const existingDraftSnap = await db.collection('bookDrafts').doc(bookSlug).collection('storyPages').get();
     const batch = db.batch();
+    for (const d of existingDraftSnap.docs) batch.delete(d.ref);
     batch.set(
       db.collection('bookDrafts').doc(bookSlug),
-      {
-        bookSlug,
-        migrationApplied: 'extended-27-edition',
-        pricePaise: 4900,
-        totalPages: 27,
-        samplePageCount: 3,
-        updatedAt: nowIso,
-        updatedBy: uid,
-      },
+      { bookSlug, pageCount: snapPages.length, restoredFrom: snapshotId, updatedAt: nowIso, updatedBy: uid },
       { merge: true },
     );
-    for (const sp of stagedPages) {
-      batch.set(db.collection('bookDrafts').doc(bookSlug).collection('storyPages').doc(sp.pageId), {
-        ...sp,
+    for (const rawP of snapPages) {
+      const sanitized = sanitizeStoryPage(rawP as Record<string, unknown>, 1, samplePageCount);
+      batch.set(db.collection('bookDrafts').doc(bookSlug).collection('storyPages').doc(sanitized.pageId), {
+        ...sanitized,
         updatedAt: nowIso,
       });
     }
-    batch.set(
-      bookRef,
-      { plannedExtendedPages: 27, pricePaise: 4900, samplePageCount: 3, updatedAt: nowIso },
-      { merge: true },
-    );
     await batch.commit();
-
     await writeAuditLog(db, {
       actorUid: uid,
-      action: 'admin.story.apply_extended_27_draft',
-      targetCollection: `bookDrafts/${bookSlug}/storyPages`,
-      targetId: bookSlug,
-      details: { stagedCount: stagedPages.length, preservedFirst8: plan.preservedPagesCount },
+      action: 'admin.story.restore_snapshot',
+      targetCollection: `bookVersions/${bookSlug}/snapshots`,
+      targetId: snapshotId,
+      details: { pageCount: snapPages.length },
     });
-
-    return jsonNoStore({ ok: true, appliedToDraft: true, pages: stagedPages, plan }, 200);
+    return jsonNoStore({ ok: true, restored: true, pages: snapPages, chapters: snapChapters }, 200);
   }
 
   // Validate pages array for save_draft, publish_draft, or import_json
@@ -443,15 +407,40 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   if (action === 'publish_draft') {
-    const [oldPrev, oldProt] = await Promise.all([
-      db.collection('books').doc(bookSlug).collection('previewPages').get(),
-      db.collection('protectedBooks').doc(bookSlug).collection('pages').get(),
+    const [oldPrev, oldProt, oldChaps] = await Promise.all([
+      db.collection('books').doc(bookSlug).collection('previewPages').orderBy('pageNumber', 'asc').get(),
+      db.collection('protectedBooks').doc(bookSlug).collection('pages').orderBy('pageNumber', 'asc').get(),
+      db.collection('books').doc(bookSlug).collection('chapters').orderBy('order', 'asc').get(),
     ]);
+
+    const snapshotId = `snap-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const prevAllPages = [
+      ...oldPrev.docs.map((d) => ({ ...d.data(), tier: 'preview' })),
+      ...oldProt.docs.map((d) => ({ ...d.data(), tier: 'protected' })),
+    ];
+    if (prevAllPages.length > 0) {
+      await db
+        .collection('bookVersions')
+        .doc(bookSlug)
+        .collection('snapshots')
+        .doc(snapshotId)
+        .set({
+          snapshotId,
+          bookSlug,
+          reason: 'pre-publish-backup',
+          actorUid: uid,
+          pageCount: prevAllPages.length,
+          pages: prevAllPages,
+          chapters: oldChaps.docs.map((d) => d.data()),
+          createdAt: nowIso,
+        });
+    }
 
     const previewList = reindexedPages.filter((p) => p.tier === 'preview');
     const protectedList = reindexedPages.filter((p) => p.tier === 'protected');
     const prevIds = new Set(previewList.map((p) => p.pageId));
     const protIds = new Set(protectedList.map((p) => p.pageId));
+    const nextChIds = new Set(chapters.map((c) => c.chapterId));
 
     const batch = db.batch();
     for (const d of oldPrev.docs) {
@@ -460,14 +449,26 @@ export async function POST(request: Request): Promise<Response> {
     for (const d of oldProt.docs) {
       if (!protIds.has(d.id)) batch.delete(d.ref);
     }
+    for (const d of oldChaps.docs) {
+      if (!nextChIds.has(d.id)) batch.delete(d.ref);
+    }
+    for (const ch of chapters) {
+      batch.set(db.collection('books').doc(bookSlug).collection('chapters').doc(ch.chapterId), {
+        ...ch,
+        updatedAt: nowIso,
+      });
+    }
 
     for (const p of previewList) {
       batch.set(db.collection('books').doc(bookSlug).collection('previewPages').doc(p.pageId), {
         pageId: p.pageId,
         pageNumber: p.pageNumber,
+        chapterId: p.chapterId,
         chapterTitle: p.chapterTitle || null,
+        sectionLabel: p.sectionLabel,
         hindiTitle: p.hindiTitle,
         englishSubtitle: p.englishSubtitle,
+        blocks: p.blocks,
         hindiText: p.hindiText,
         englishText: p.englishText,
         characterName: p.characterName,
@@ -489,9 +490,12 @@ export async function POST(request: Request): Promise<Response> {
       batch.set(db.collection('protectedBooks').doc(bookSlug).collection('pages').doc(p.pageId), {
         pageId: p.pageId,
         pageNumber: p.pageNumber,
+        chapterId: p.chapterId,
         chapterTitle: p.chapterTitle || null,
+        sectionLabel: p.sectionLabel,
         hindiTitle: p.hindiTitle,
         englishSubtitle: p.englishSubtitle,
+        blocks: p.blocks,
         hindiText: p.hindiText,
         englishText: p.englishText,
         characterName: p.characterName,
@@ -514,6 +518,7 @@ export async function POST(request: Request): Promise<Response> {
       {
         totalPages: reindexedPages.length,
         samplePageCount: previewList.length,
+        chaptersCount: chapters.length || undefined,
         updatedAt: nowIso,
       },
       { merge: true },

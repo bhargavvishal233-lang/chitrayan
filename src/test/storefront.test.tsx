@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { User } from 'firebase/auth';
 import { MemoryRouter } from 'react-router-dom';
 import { sanitizeReturnTo } from '../lib/authRedirect';
@@ -69,13 +69,52 @@ const SAMPLE_PAGES_TEST = [
   },
 ];
 
-const PROTECTED_PAGES_TEST = [4, 5, 6, 7, 8, 9, 10].map((num) => ({
-  pageNumber: num,
-  hindiTitle: num === 7 ? 'अब बारी मेरी है' : `अध्याय ${num}`,
-  hindiText: num === 7 ? 'पृष्ठ सात: हनुमान उठ खड़े हुए।' : `सुरक्षित कथा पृष्ठ ${num}`,
-  image: `/api/reader/asset?book=samudra-ke-us-paar&asset=page-${String(num).padStart(2, '0')}.webp&sig=test`,
-  alt: `Page ${num}`,
-}));
+const PROTECTED_PAGES_TEST = Array.from({ length: 24 }, (_, idx) => {
+  const num = 4 + idx;
+  const isP7 = num === 7;
+  const isP18 = num === 18;
+  const isP27 = num === 27;
+  return {
+    pageNumber: num,
+    chapterId:
+      num <= 8 ? 'ch-1' : num <= 12 ? 'ch-2' : num <= 20 ? 'ch-3' : num <= 25 ? 'ch-4' : 'ch-5',
+    chapterTitle:
+      num <= 8
+        ? 'अध्याय १ · शक्ति का स्मरण'
+        : num <= 12
+          ? 'अध्याय २ · स्वर्ण नगरी लंका'
+          : num <= 20
+            ? 'अध्याय ३ · अशोक वाटिका'
+            : num <= 25
+              ? 'अध्याय ४ · रामदूत का पराक्रम'
+              : 'अध्याय ५ · श्रीराम का संदेश और सेतु',
+    hindiTitle: isP7
+      ? 'अब बारी मेरी है'
+      : isP18
+        ? 'वह परिचित मुद्रिका'
+        : isP27
+          ? 'समुद्र पर पहला पत्थर'
+          : `अध्याय पृष्ठ ${num}`,
+    hindiText: isP7
+      ? 'पृष्ठ सात: हनुमान उठ खड़े हुए। अब मेरी बारी है।'
+      : isP27
+        ? 'चलो वानरो, लंका चलें।'
+        : `सुरक्षित कथा पृष्ठ ${num}`,
+    blocks: isP7
+      ? [
+          { text: 'पृष्ठ सात: हनुमान उठ खड़े हुए।' },
+          { speaker: 'हनुमान', text: 'अब मेरी बारी है!' },
+        ]
+      : isP27
+        ? [
+            { text: 'चलो वानरो, लंका चलें।' },
+            { speaker: 'वानर दल', text: 'इस बार सब साथ चलेंगे।' },
+          ]
+        : [{ text: `सुरक्षित कथा पृष्ठ ${num}` }],
+    image: `/api/reader/asset?book=samudra-ke-us-paar&asset=page-${String(num).padStart(2, '0')}.webp&sig=test`,
+    alt: `Page ${num}`,
+  };
+});
 
 interface HarnessState {
   firebaseEnabled: boolean;
@@ -114,8 +153,9 @@ function resetHarness(opts?: { firebaseEnabled?: boolean; razorpayEnabled?: bool
     hindiTitle: 'समुद्र के उस पार',
     collection: 'Ramayana',
     language: 'Hindi',
-    totalPages: 10,
+    totalPages: 27,
     plannedExtendedPages: 27,
+    chaptersCount: 5,
     samplePageCount: 3,
     format: 'Illustrated PDF',
     checkoutFormatLabel: 'Hindi · Digital PDF',
@@ -455,8 +495,17 @@ function setupFetchMock() {
         return jsonRes({
           ok: true,
           bookSlug: 'samudra-ke-us-paar',
-          totalPages: 10,
+          totalPages: 27,
           plannedExtendedPages: 27,
+          chaptersCount: 5,
+          credit: 'लेखक एवं चित्रांकन: चित्रयान स्टूडियो',
+          chapters: [
+            { chapterId: 'ch-1', order: 1, title: 'Recalling Forgotten Strength', hindiTitle: 'शक्ति का स्मरण', startPage: 1, endPage: 8 },
+            { chapterId: 'ch-2', order: 2, title: 'The Golden City of Lanka', hindiTitle: 'स्वर्ण नगरी लंका', startPage: 9, endPage: 12 },
+            { chapterId: 'ch-3', order: 3, title: 'Ashoka Vatika', hindiTitle: 'अशोक वाटिका', startPage: 13, endPage: 20 },
+            { chapterId: 'ch-4', order: 4, title: 'Valor of Rama’s Messenger', hindiTitle: 'रामदूत का पराक्रम', startPage: 21, endPage: 25 },
+            { chapterId: 'ch-5', order: 5, title: 'Shri Ram’s Message and the Bridge', hindiTitle: 'श्रीराम का संदेश और सेतु', startPage: 26, endPage: 27 },
+          ],
           signedUrlExpiresInSeconds: 60,
           pages: [...SAMPLE_PAGES_TEST, ...PROTECTED_PAGES_TEST],
         });
@@ -763,7 +812,7 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     setCurrentUser(USER_A);
     const aBooks = renderAt('/my-books');
     await waitFor(() => {
-      expect(screen.getByText('Page 7 of 10')).toBeInTheDocument();
+      expect(screen.getByText('Page 7 of 27')).toBeInTheDocument();
     });
     expect(screen.getByRole('link', { name: 'Resume reading' })).toHaveAttribute(
       'href',
@@ -851,5 +900,64 @@ describe('Chitrayan Firebase Auth, Protected Reader, Admin Dashboard & Two-Accou
     await waitFor(() => {
       expect(harness.docs.has(`users/${UID_B}`)).toBe(false);
     });
+  });
+
+  it('renders 27 pages, 5-chapter index, non-duplicated speaker dialogue blocks, and final post-27 completion view', async () => {
+    harness.docs.set(`users/${UID_A}`, {
+      uid: UID_A,
+      email: USER_A.email,
+      displayName: USER_A.displayName,
+      role: 'reader',
+      emailVerified: true,
+      disabled: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    harness.docs.set(`users/${UID_A}/entitlements/samudra-ke-us-paar`, {
+      bookId: 'samudra-ke-us-paar',
+      bookSlug: 'samudra-ke-us-paar',
+      orderId: 'ord-27-test',
+      status: 'active',
+      grantedAt: '2026-01-01T00:00:00.000Z',
+      revokedAt: null,
+    });
+    harness.currentUser = USER_A;
+
+    const readerView = renderAt('/read/samudra-ke-us-paar?page=7');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'अब बारी मेरी है' })).toBeInTheDocument();
+    });
+
+    // Speaker block renders uniquely without duplicating fallback hindiText ("पृष्ठ सात: हनुमान उठ खड़े हुए।")
+    expect(screen.getAllByText(/पृष्ठ सात: हनुमान उठ खड़े हुए/).length).toBe(1);
+    expect(screen.getByText(/अब मेरी बारी है!/)).toBeInTheDocument();
+
+    // Open Chapter Index Drawer & confirm all 5 chapters appear
+    fireEvent.click(screen.getByRole('button', { name: /Chapters/i }));
+    const chapterCards = await screen.findByRole('group', { name: 'Story chapter cards' });
+    expect(within(chapterCards).getByRole('button', { name: /शक्ति का स्मरण/i })).toBeInTheDocument();
+    expect(within(chapterCards).getByRole('button', { name: /स्वर्ण नगरी लंका/i })).toBeInTheDocument();
+    expect(within(chapterCards).getByRole('button', { name: /अशोक वाटिका/i })).toBeInTheDocument();
+    expect(within(chapterCards).getByRole('button', { name: /रामदूत का पराक्रम/i })).toBeInTheDocument();
+    const ch5Btn = within(chapterCards).getByRole('button', { name: /श्रीराम का संदेश और सेतु/i });
+    expect(ch5Btn).toBeInTheDocument();
+
+    // Jump to chapter 5 -> step to page 27 -> click Complete Story
+    fireEvent.click(ch5Btn);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Next' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'समुद्र पर पहला पत्थर' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Complete Story' }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'इस बार सब साथ चलेंगे।' })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Read Again' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to My Books' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Explore More Stories' })).toBeInTheDocument();
+    readerView.unmount();
   });
 });

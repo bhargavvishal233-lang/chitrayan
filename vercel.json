@@ -7,6 +7,9 @@
     "api/reader/asset.ts": {
       "includeFiles": "server-assets/**"
     },
+    "api/reader/pages.ts": {
+      "includeFiles": "server-assets/**"
+    },
     "api/admin.ts": {
       "includeFiles": "{server-assets,public/art}/**"
     }

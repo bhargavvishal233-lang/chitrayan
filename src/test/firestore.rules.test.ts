@@ -126,7 +126,7 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
         slug: 'samudra-ke-us-paar',
         title: 'Samudra Ke Us Paar',
         pricePaise: 4900,
-        totalPages: 10,
+        totalPages: 27,
         samplePageCount: 3,
         availability: 'available',
         published: true,
@@ -214,8 +214,8 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
       setDoc(doc(dbA, 'users', UID_A, 'readingProgress', 'samudra-ke-us-paar'), {
         bookId: 'samudra-ke-us-paar',
         bookSlug: 'samudra-ke-us-paar',
-        lastPage: 7,
-        totalPages: 10,
+        lastPage: 18,
+        totalPages: 27,
         updatedAt: new Date().toISOString(),
       }),
     );
@@ -233,8 +233,8 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
       setDoc(doc(dbB, 'users', UID_B, 'readingProgress', 'samudra-ke-us-paar'), {
         bookId: 'samudra-ke-us-paar',
         bookSlug: 'samudra-ke-us-paar',
-        lastPage: 7,
-        totalPages: 10,
+        lastPage: 18,
+        totalPages: 27,
         updatedAt: new Date().toISOString(),
       }),
     );
@@ -338,10 +338,11 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
         bookId: 'samudra-ke-us-paar',
         bookSlug: 'samudra-ke-us-paar',
         lastPage: 8,
-        totalPages: 10,
+        totalPages: 27,
         updatedAt: new Date().toISOString(),
       }),
     );
+    await assertFails(getDoc(doc(dbB, 'bookMigrations', 'samudra-ke-us-paar-v10-to-v27')));
     await assertFails(
       setDoc(doc(dbA, 'users', UID_A, 'bookmarks', 'samudra-ke-us-paar_8'), {
         bookId: 'samudra-ke-us-paar',

@@ -13,6 +13,7 @@ import { initializeApp, cert, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import {
   BOOKS_SEED,
+  SAMUDRA_CHAPTERS_SEED,
   SAMUDRA_PREVIEW_PAGES_SEED,
   SAMUDRA_PROTECTED_PAGES_SEED,
 } from '../api/_lib/catalogueSeed.ts';
@@ -115,6 +116,22 @@ for (const page of SAMUDRA_PROTECTED_PAGES_SEED) {
       { merge: true },
     );
   console.log(`Seeded protected page: ${page.pageId}`);
+}
+
+for (const ch of SAMUDRA_CHAPTERS_SEED) {
+  await db
+    .collection('books')
+    .doc('samudra-ke-us-paar')
+    .collection('chapters')
+    .doc(ch.chapterId)
+    .set(
+      {
+        ...ch,
+        updatedAt: nowIso,
+      },
+      { merge: true },
+    );
+  console.log(`Seeded chapter: ${ch.chapterId}`);
 }
 
 console.log('Firestore catalogue & protected pages seeded cleanly.');

@@ -13,7 +13,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import { BOOKS_CATALOGUE, type BookItem, type CollectionId, type GalleryItem } from '../data/books';
-import type { StorySpreadPage } from '../data/samplePages';
+import type { ChapterDefinition, StoryBlock, StorySpreadPage } from '../data/samplePages';
 
 export type AccountRole = 'reader' | 'content_editor' | 'admin' | 'owner';
 
@@ -142,6 +142,8 @@ export interface ReaderPagesSuccess {
   bookSlug: string;
   totalPages: number;
   plannedExtendedPages: number;
+  credit?: string;
+  chapters?: ChapterDefinition[];
   signedUrlExpiresInSeconds: number;
   pages: ReaderPageItem[];
 }
@@ -279,14 +281,21 @@ function mapBookDoc(id: string, data: Record<string, unknown>): BookItem {
     sku: String(data.sku || ''),
     title: String(data.title || ''),
     hindiTitle: nonEmptyString(data.hindiTitle),
+    series: nonEmptyString(data.series),
+    editionLabel: nonEmptyString(data.editionLabel),
+    part: typeof data.part === 'number' ? data.part : undefined,
+    edition: nonEmptyString(data.edition),
     collection: String(data.collection || 'Ramayana') as CollectionId,
     language: 'Hindi',
-    totalPages: Number(data.totalPages || 10),
+    totalPages: Number(data.totalPages || (slug === 'samudra-ke-us-paar' ? 27 : 10)),
     samplePageCount: Number(data.samplePageCount ?? 0),
+    chaptersCount: typeof data.chaptersCount === 'number' ? data.chaptersCount : slug === 'samudra-ke-us-paar' ? 5 : undefined,
     format: 'Illustrated PDF',
-    checkoutFormatLabel: String(data.checkoutFormatLabel || 'Hindi · Digital PDF'),
+    checkoutFormatLabel: String(data.checkoutFormatLabel || 'Hindi · Illustrated Edition'),
     pricePaise: typeof data.pricePaise === 'number' ? data.pricePaise : null,
     availability: data.availability === 'available' ? 'available' : 'coming_soon',
+    hindiDescription: nonEmptyString(data.hindiDescription),
+    credit: nonEmptyString(data.credit),
     synopsis: String(data.synopsis || ''),
     aboutParagraphs: Array.isArray(data.aboutParagraphs)
       ? data.aboutParagraphs.map((x) => String(x))
@@ -394,10 +403,19 @@ export async function fetchPublicPreviewPages(
 
   return snap.docs.map((d) => {
     const p = d.data();
+    const blocks: StoryBlock[] | undefined = Array.isArray(p.blocks)
+      ? p.blocks
+          .filter((b): b is { text: string; speaker?: string } => Boolean(b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string'))
+          .map((b) => (typeof b.speaker === 'string' && b.speaker.trim() ? { text: b.text, speaker: b.speaker.trim() } : { text: b.text }))
+      : undefined;
     return {
       pageNumber: Number(p.pageNumber),
+      chapterId: typeof p.chapterId === 'string' ? p.chapterId : undefined,
+      chapterTitle: typeof p.chapterTitle === 'string' ? p.chapterTitle : undefined,
+      sectionLabel: typeof p.sectionLabel === 'string' ? p.sectionLabel : undefined,
       hindiTitle: String(p.hindiTitle || ''),
       englishSubtitle: typeof p.englishSubtitle === 'string' ? p.englishSubtitle : undefined,
+      blocks,
       hindiText: String(p.hindiText || ''),
       image: String(p.imagePath || ''),
       mobileImage: typeof p.mobileImagePath === 'string' ? p.mobileImagePath : undefined,
@@ -526,7 +544,7 @@ export async function fetchUserAccountSnapshot(
     const slug = String(row.bookSlug || row.bookId || d.id);
     progressByBook[slug] = {
       lastPage: Number(row.lastPage) || 1,
-      totalPages: Number(row.totalPages) || 10,
+      totalPages: Number(row.totalPages) || 27,
       updatedAtIso: normalizeIsoDate(row.updatedAt),
     };
   }

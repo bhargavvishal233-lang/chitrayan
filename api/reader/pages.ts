@@ -94,12 +94,11 @@ export async function GET(request: Request): Promise<Response> {
     );
   }
 
-  const protectedSnap = await db
-    .collection('protectedBooks')
-    .doc(bookSlug)
-    .collection('pages')
-    .orderBy('pageNumber', 'asc')
-    .get();
+  const [protectedSnap, previewSnap, chaptersSnap] = await Promise.all([
+    db.collection('protectedBooks').doc(bookSlug).collection('pages').orderBy('pageNumber', 'asc').get(),
+    db.collection('books').doc(bookSlug).collection('previewPages').orderBy('pageNumber', 'asc').get(),
+    db.collection('books').doc(bookSlug).collection('chapters').orderBy('order', 'asc').get(),
+  ]);
 
   if (mode === 'download') {
     const firstWithPdf = protectedSnap.docs.find((d) => typeof d.data().pdfFileName === 'string');
@@ -147,19 +146,29 @@ export async function GET(request: Request): Promise<Response> {
     );
   }
 
-  const previewSnap = await db
-    .collection('books')
-    .doc(bookSlug)
-    .collection('previewPages')
-    .orderBy('pageNumber', 'asc')
-    .get();
+  const normalizeBlocks = (raw: unknown) =>
+    Array.isArray(raw)
+      ? raw
+          .filter((b) => b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string')
+          .map((b) => {
+            const obj = b as { text: string; speaker?: unknown };
+            return typeof obj.speaker === 'string' && obj.speaker.trim()
+              ? { text: obj.text, speaker: obj.speaker.trim() }
+              : { text: obj.text };
+          })
+      : undefined;
 
   const previewPages = previewSnap.docs.map((d) => {
     const row = d.data();
+    const blocks = normalizeBlocks(row.blocks);
     return {
       pageNumber: Number(row.pageNumber),
+      chapterId: typeof row.chapterId === 'string' ? row.chapterId : undefined,
+      chapterTitle: typeof row.chapterTitle === 'string' ? row.chapterTitle : undefined,
+      sectionLabel: typeof row.sectionLabel === 'string' ? row.sectionLabel : undefined,
       hindiTitle: String(row.hindiTitle || ''),
       englishSubtitle: typeof row.englishSubtitle === 'string' ? row.englishSubtitle : undefined,
+      blocks,
       hindiText: String(row.hindiText || ''),
       image: String(row.imagePath || ''),
       mobileImage: typeof row.mobileImagePath === 'string' ? row.mobileImagePath : undefined,
@@ -173,6 +182,7 @@ export async function GET(request: Request): Promise<Response> {
   const protectedPages = await Promise.all(
     protectedSnap.docs.map(async (d) => {
       const row = d.data();
+      const blocks = normalizeBlocks(row.blocks);
       const assetFile = typeof row.assetFileName === 'string' ? row.assetFileName : '';
       const hasFile = assetFile ? await serverAssetExists(bookSlug, assetFile) : false;
       const signedUrl = hasFile
@@ -187,8 +197,12 @@ export async function GET(request: Request): Promise<Response> {
 
       return {
         pageNumber: Number(row.pageNumber),
+        chapterId: typeof row.chapterId === 'string' ? row.chapterId : undefined,
+        chapterTitle: typeof row.chapterTitle === 'string' ? row.chapterTitle : undefined,
+        sectionLabel: typeof row.sectionLabel === 'string' ? row.sectionLabel : undefined,
         hindiTitle: String(row.hindiTitle || ''),
         englishSubtitle: typeof row.englishSubtitle === 'string' ? row.englishSubtitle : undefined,
+        blocks,
         hindiText: String(row.hindiText || ''),
         image: signedUrl || '',
         vignetteImage: typeof row.vignetteImagePath === 'string' ? row.vignetteImagePath : undefined,
@@ -199,12 +213,16 @@ export async function GET(request: Request): Promise<Response> {
     }),
   );
 
+  const chapters = chaptersSnap.docs.map((d) => d.data());
+
   return jsonNoStore(
     {
       ok: true,
       bookSlug,
       totalPages: Number(book.totalPages || previewPages.length + protectedPages.length),
-      plannedExtendedPages: Number(book.plannedExtendedPages || book.totalPages || 10),
+      plannedExtendedPages: Number(book.plannedExtendedPages || book.totalPages || 27),
+      credit: typeof book.credit === 'string' ? book.credit : undefined,
+      chapters,
       signedUrlExpiresInSeconds: SIGNED_URL_EXPIRY_SECONDS,
       pages: [...previewPages, ...protectedPages].sort((a, b) => a.pageNumber - b.pageNumber),
     },

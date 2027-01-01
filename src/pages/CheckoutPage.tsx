@@ -289,8 +289,8 @@ export const CheckoutPage: React.FC = () => {
         <section className="container-sketch checkout-grid">
           <div className="checkout-art-col">
             <img
-              src="/art/checkout-hanuman-lanka.webp"
-              alt="Hanuman leaping over turquoise ocean waves toward the golden spires of Lanka"
+              src={book.heroImage || '/art/scene-flight.webp'}
+              alt="Hanuman soaring across the ocean toward the golden spires of Lanka"
               className="checkout-art-col__img"
             />
           </div>

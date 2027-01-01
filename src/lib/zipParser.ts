@@ -70,27 +70,48 @@ export function validateStoryJsonInput(rawText: string): {
       throw new Error(`Page ${pageNumber} is missing hindiTitle.`);
     }
 
-    const assetFileName =
+    const rawAsset =
       typeof row.assetFileName === 'string' && row.assetFileName.trim()
         ? row.assetFileName.trim().toLowerCase()
-        : undefined;
+        : typeof row.image === 'string' && /^art\/(\d{2})\.webp$/i.test(row.image.trim())
+          ? `page-${row.image.trim().match(/^art\/(\d{2})\.webp$/i)![1]}.webp`
+          : undefined;
+    const assetFileName = rawAsset;
     if (assetFileName && !/^[a-z0-9][a-z0-9._-]{1,80}\.(webp|png|jpg|jpeg|pdf)$/i.test(assetFileName)) {
       throw new Error(`Unsafe asset filename "${assetFileName}" on page ${pageNumber}.`);
     }
 
+    const blocks = Array.isArray(row.blocks)
+      ? row.blocks
+          .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+          .map((b) => {
+            const text = sanitizePlainTextClient(b.text, 2000);
+            const speaker = sanitizePlainTextClient(b.speaker, 80);
+            return speaker ? { text, speaker } : { text };
+          })
+          .filter((b) => b.text.length > 0)
+      : undefined;
+
     return {
       pageNumber,
-      tier: row.tier === 'preview' ? 'preview' : row.tier === 'protected' ? 'protected' : undefined,
-      chapterTitle: sanitizePlainTextClient(row.chapterTitle, 120),
+      tier:
+        row.tier === 'preview' || row.access === 'preview'
+          ? 'preview'
+          : row.tier === 'protected' || row.access === 'protected'
+            ? 'protected'
+            : undefined,
+      chapterTitle: sanitizePlainTextClient(row.chapterTitle || row.chapter, 120),
+      sectionLabel: sanitizePlainTextClient(row.chapter, 80) || null,
       hindiTitle,
       englishSubtitle: sanitizePlainTextClient(row.englishSubtitle, 160) || null,
+      blocks,
       hindiText: sanitizePlainTextClient(row.hindiText, 4000),
       englishText: sanitizePlainTextClient(row.englishText, 4000) || null,
       characterName: sanitizePlainTextClient(row.characterName, 80) || null,
       characterDialogue: sanitizePlainTextClient(row.characterDialogue, 1000) || null,
       imagePath: typeof row.imagePath === 'string' ? row.imagePath.trim() : null,
       assetFileName: assetFileName ?? null,
-      altText: sanitizePlainTextClient(row.altText, 240) || hindiTitle,
+      altText: sanitizePlainTextClient(row.altText ?? row.alt, 240) || hindiTitle,
     };
   });
 
@@ -198,10 +219,17 @@ export async function parseValidatedStoryZip(file: File): Promise<ImportedStoryB
 
     const ext = baseName.slice(baseName.lastIndexOf('.')).toLowerCase();
     if (ext === '.json') {
-      storyJsonText = decoder.decode(contentBytes);
+      if (baseName.toLowerCase() === 'pages.json' || !storyJsonText) {
+        if (baseName.toLowerCase() !== 'book.json') {
+          storyJsonText = decoder.decode(contentBytes);
+        }
+      }
     } else if (ALLOWED_IMAGE_EXT.has(ext)) {
+      const normalizedImgName = /^\d{2}\.webp$/i.test(baseName)
+        ? `page-${baseName.toLowerCase()}`
+        : baseName.toLowerCase();
       mediaFiles.push({
-        fileName: baseName.toLowerCase(),
+        fileName: normalizedImgName,
         ext,
         sizeBytes: contentBytes.byteLength,
         base64Data: uint8ToBase64(contentBytes),

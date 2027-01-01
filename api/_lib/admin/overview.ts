@@ -261,7 +261,7 @@ export async function GET(request: Request): Promise<Response> {
     };
     stat.activeReaders += 1;
     stat.totalPageSum += Number(d.lastPage || 1);
-    if (d.completedAt || Number(d.lastPage || 0) >= Number(d.totalPages || 10)) {
+    if (d.completedAt || Number(d.lastPage || 0) >= Number(d.totalPages || 27)) {
       stat.completedCount += 1;
       totalCompletedRows += 1;
     }

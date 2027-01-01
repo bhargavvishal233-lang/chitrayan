@@ -8,13 +8,16 @@ export interface StoryPageDraft {
   tier: 'preview' | 'protected';
   chapterId: string | null;
   chapterTitle: string;
+  sectionLabel?: string | null;
   hindiTitle: string;
   englishSubtitle: string | null;
+  blocks?: Array<{ text: string; speaker?: string }>;
   hindiText: string;
   englishText: string | null;
   characterName: string | null;
   characterDialogue: string | null;
   imagePath: string | null;
+  previewUrl?: string | null;
   secondaryImagePath: string | null;
   assetFileName: string | null;
   pdfFileName: string | null;
@@ -220,6 +223,13 @@ export async function adminGetStoryDraft(idToken: string, bookSlug: string) {
     hasSavedDraft: boolean;
     pages: StoryPageDraft[];
     chapters: ChapterDraftItem[];
+    snapshots?: Array<{
+      snapshotId: string;
+      createdAt: string;
+      actorUid: string;
+      reason: string;
+      pageCount: number;
+    }>;
   }>(`/api/admin/story?bookSlug=${encodeURIComponent(bookSlug)}`, {
     method: 'GET',
     headers: { Accept: 'application/json', Authorization: `Bearer ${idToken}` },

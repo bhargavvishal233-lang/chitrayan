@@ -28,7 +28,7 @@ export const AdminBookEditorPage: React.FC = () => {
   const [priceInr, setPriceInr] = useState('49');
   const [originalPriceInr, setOriginalPriceInr] = useState('');
   const [samplePageCount, setSamplePageCount] = useState('3');
-  const [totalPages, setTotalPages] = useState('10');
+  const [totalPages, setTotalPages] = useState('27');
   const [plannedExtendedPages, setPlannedExtendedPages] = useState('27');
   const [readingDuration, setReadingDuration] = useState('12–15 min read');
   const [featured, setFeatured] = useState(false);
@@ -70,8 +70,8 @@ export const AdminBookEditorPage: React.FC = () => {
           : '',
       );
       setSamplePageCount(String(b.samplePageCount ?? 3));
-      setTotalPages(String(b.totalPages || 10));
-      setPlannedExtendedPages(String(b.plannedExtendedPages || b.totalPages || 10));
+      setTotalPages(String(b.totalPages || 27));
+      setPlannedExtendedPages(String(b.plannedExtendedPages || b.totalPages || 27));
       setReadingDuration(String(b.readingDuration || '12–15 min read'));
       setFeatured(Boolean(b.featured));
       setStatus(

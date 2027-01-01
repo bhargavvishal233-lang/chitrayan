@@ -1198,4 +1198,151 @@ describe('Firebase + Vercel API Security, Checkout, Webhooks, Protected Assets &
     expect(auditLogs.some((s) => s.includes('"previousValues"'))).toBe(true);
     expect(auditLogs.every((s) => !s.includes('BEGIN PRIVATE KEY') && !s.includes('rzp_secret'))).toBe(true);
   });
+
+  it('validates 27-page Samudra bundle on disk and executes idempotent, reversible legacy customer migration', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { loadValidatedSamudra27Bundle } = await import('../../api/_lib/samudra27Edition');
+
+    const bundle = loadValidatedSamudra27Bundle();
+    expect(bundle.manifest.pageCount).toBe(27);
+    expect(bundle.pages.length).toBe(27);
+    expect(bundle.previewPages.map((p) => p.pageNumber)).toEqual([1, 2, 3]);
+    expect(bundle.protectedPages.map((p) => p.pageNumber)).toEqual(
+      Array.from({ length: 24 }, (_, i) => i + 4),
+    );
+    expect(bundle.chapters.length).toBe(5);
+    expect(bundle.chapters.map((c) => [c.startPage, c.endPage])).toEqual([
+      [1, 8],
+      [9, 12],
+      [13, 20],
+      [21, 25],
+      [26, 27],
+    ]);
+
+    for (let p = 4; p <= 27; p++) {
+      const assetPath = path.join(
+        process.cwd(),
+        'server-assets',
+        'protected-books',
+        'samudra-ke-us-paar',
+        `page-${String(p).padStart(2, '0')}.webp`,
+      );
+      expect(fs.existsSync(assetPath)).toBe(true);
+    }
+
+    // Re-seed legacy 10-page Samudra state + unrelated Little Krishna + User A (p9 + bm9) + User C (p10 completed)
+    storeMap.set('books/samudra-ke-us-paar', {
+      data: {
+        id: 'samudra-ke-us-paar',
+        slug: 'samudra-ke-us-paar',
+        title: 'Samudra Ke Us Paar',
+        totalPages: 10,
+        samplePageCount: 3,
+        pricePaise: 4900,
+        availability: 'available',
+        published: true,
+      },
+    });
+    storeMap.set('books/little-krishna', {
+      data: {
+        id: 'little-krishna',
+        slug: 'little-krishna',
+        title: 'Little Krishna',
+        totalPages: 8,
+        samplePageCount: 0,
+        availability: 'coming_soon',
+        published: true,
+      },
+    });
+
+    const userCUid = 'firebase-uid-user-c-333';
+    storeMap.set(`users/${userCUid}`, {
+      data: {
+        uid: userCUid,
+        email: 'userc@example.com',
+        displayName: 'User C',
+        role: 'reader',
+        emailVerified: true,
+        disabled: false,
+      },
+    });
+    storeMap.set(`users/${USER_A_UID}/entitlements/samudra-ke-us-paar`, {
+      data: { bookId: 'samudra-ke-us-paar', bookSlug: 'samudra-ke-us-paar', status: 'active' },
+    });
+    storeMap.set(`users/${USER_A_UID}/readingProgress/samudra-ke-us-paar`, {
+      data: {
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        lastPage: 9,
+        totalPages: 10,
+        completedAt: null,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    storeMap.set(`users/${USER_A_UID}/bookmarks/samudra-ke-us-paar_9`, {
+      data: {
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        pageNumber: 9,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    storeMap.set(`users/${userCUid}/entitlements/samudra-ke-us-paar`, {
+      data: { bookId: 'samudra-ke-us-paar', bookSlug: 'samudra-ke-us-paar', status: 'active' },
+    });
+    storeMap.set(`users/${userCUid}/readingProgress/samudra-ke-us-paar`, {
+      data: {
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        lastPage: 10,
+        totalPages: 10,
+        completedAt: '2026-01-02T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    });
+
+    // Apply #1 -> migrates 10->27, A: 9->18 + bm 9->18, C: 10->27 keeping completedAt
+    const apply1 = await adminDispatchPost(
+      new Request('http://localhost/api/admin/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({ action: 'apply_extended_samudra', bookSlug: 'samudra-ke-us-paar' }),
+      }),
+    );
+    expect(apply1.status).toBe(200);
+    expect(storeMap.get('books/samudra-ke-us-paar')?.data.totalPages).toBe(27);
+    expect(storeMap.get('books/samudra-ke-us-paar')?.data.chaptersCount).toBe(5);
+    expect(storeMap.get('books/little-krishna')?.data.totalPages).toBe(8);
+    expect(storeMap.get(`users/${USER_A_UID}/readingProgress/samudra-ke-us-paar`)?.data.lastPage).toBe(18);
+    expect(storeMap.get(`users/${USER_A_UID}/readingProgress/samudra-ke-us-paar`)?.data.totalPages).toBe(27);
+    expect(storeMap.has(`users/${USER_A_UID}/bookmarks/samudra-ke-us-paar_18`)).toBe(true);
+    expect(storeMap.get(`users/${userCUid}/readingProgress/samudra-ke-us-paar`)?.data.lastPage).toBe(27);
+    expect(storeMap.get(`users/${userCUid}/readingProgress/samudra-ke-us-paar`)?.data.completedAt).toBe(
+      '2026-01-02T00:00:00.000Z',
+    );
+
+    // Apply #2 -> idempotent, must NOT double-remap User A away from page 18
+    const apply2 = await adminDispatchPost(
+      new Request('http://localhost/api/admin/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({ action: 'apply_extended_samudra', bookSlug: 'samudra-ke-us-paar' }),
+      }),
+    );
+    expect(apply2.status).toBe(200);
+    expect(storeMap.get(`users/${USER_A_UID}/readingProgress/samudra-ke-us-paar`)?.data.lastPage).toBe(18);
+
+    // Rollback -> restores backup cleanly (User A -> 9, totalPages -> 10)
+    const rollbackRes = await adminDispatchPost(
+      new Request('http://localhost/api/admin/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({ action: 'rollback_extended_samudra', bookSlug: 'samudra-ke-us-paar' }),
+      }),
+    );
+    expect(rollbackRes.status).toBe(200);
+    expect(storeMap.get('books/samudra-ke-us-paar')?.data.totalPages).toBe(10);
+    expect(storeMap.get(`users/${USER_A_UID}/readingProgress/samudra-ke-us-paar`)?.data.lastPage).toBe(9);
+  });
 });

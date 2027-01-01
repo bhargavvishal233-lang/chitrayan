@@ -235,12 +235,43 @@ export const BookDetailPage: React.FC = () => {
             )}
 
             <p className="book-detail__specs">
-              <span>{book.language}</span>
+              <span>{book.language} Edition</span>
               <span aria-hidden="true">•</span>
-              <span>{book.totalPages} pages</span>
-              <span aria-hidden="true">•</span>
-              <span>{book.format}</span>
+              <span>{book.totalPages} Illustrated Pages</span>
+              {book.chaptersCount ? (
+                <>
+                  <span aria-hidden="true">•</span>
+                  <span>{book.chaptersCount} Chapters</span>
+                </>
+              ) : null}
+              {book.samplePageCount > 0 ? (
+                <>
+                  <span aria-hidden="true">•</span>
+                  <span>Free Preview Available</span>
+                </>
+              ) : (
+                <>
+                  <span aria-hidden="true">•</span>
+                  <span>{book.format}</span>
+                </>
+              )}
             </p>
+            {book.hindiDescription ? (
+              <p
+                className="book-detail__hindi-desc"
+                lang="hi"
+                style={{
+                  fontFamily: 'var(--font-hindi-body)',
+                  fontSize: 'var(--text-base)',
+                  lineHeight: 1.78,
+                  color: 'var(--color-ink)',
+                  marginTop: 'var(--space-2)',
+                  marginBottom: 'var(--space-3)',
+                }}
+              >
+                {book.hindiDescription}
+              </p>
+            ) : null}
 
             <div className="book-detail__rule" aria-hidden="true" />
 

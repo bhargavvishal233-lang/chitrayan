@@ -821,7 +821,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!firebase || !authUser || !isBookOwned(slug)) return;
       const book = getBookBySlug(slug);
       const bookId = book?.id || slug;
-      const totalPages = book?.totalPages || 10;
+      const totalPages = book?.totalPages || 27;
       const safePage = Math.max(1, Math.min(totalPages, page));
       const nowIso = new Date().toISOString();
 

@@ -44,7 +44,7 @@ const HOW_IT_WORKS_STEPS = [
   {
     id: 'buy',
     label: 'Buy once',
-    hint: 'Unlock all 10 illustrated pages in seconds',
+    hint: 'Unlock all 27 illustrated pages across 5 chapters',
     image: '/art/step-buy.webp',
     alt: 'Engraved golden lotus coin',
   },

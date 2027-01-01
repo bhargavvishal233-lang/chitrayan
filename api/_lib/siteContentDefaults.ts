@@ -84,8 +84,8 @@ export const DEFAULT_SITE_CONTENT: SiteContentConfig = {
     {
       id: 'bridge',
       title: 'The bridge',
-      image: '/art/scene-bridge.webp',
-      caption: 'The vanara builders carrying stones across restless waves.',
+      image: '/art/horizon-landscape.webp',
+      caption: 'Across the southern sea toward golden Lanka.',
     },
   ],
   faqs: [

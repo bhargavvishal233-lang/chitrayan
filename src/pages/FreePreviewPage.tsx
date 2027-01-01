@@ -10,6 +10,7 @@ import { SiteHeader } from '../components/SiteHeader';
 import { Tape } from '../components/PaperSurface';
 import { InkButton } from '../components/InkButton';
 import { EmptyState } from '../components/EmptyState';
+import { StoryBlocksView } from '../components/StoryBlocksView';
 import { Footer } from '../components/Footer';
 import {
   BotanicalCorner,
@@ -180,12 +181,16 @@ export const FreePreviewPage: React.FC = () => {
               </div>
 
               {isLastSample && (
-                <p
-                  lang="hi"
-                  className={`preview-art-caption hindi-reading ${largeText ? 'enlarged' : ''}`}
-                >
-                  {pageData.hindiText}
-                </p>
+                <div className={`preview-art-caption-wrap ${largeText ? 'enlarged' : ''}`}>
+                  <h2 lang="hi" className="preview-art-caption__title hindi-display">
+                    {pageData.hindiTitle}
+                  </h2>
+                  <StoryBlocksView
+                    blocks={pageData.blocks}
+                    hindiText={pageData.hindiText}
+                    className="preview-art-caption"
+                  />
+                </div>
               )}
 
               <div className="preview-pager" role="navigation" aria-label="Preview page navigation">
@@ -275,7 +280,7 @@ export const FreePreviewPage: React.FC = () => {
                         size="lg"
                         fullWidth
                       >
-                        Buy eBook {priceLabel}
+                        Buy Complete Book {priceLabel}
                       </InkButton>
                     )}
                     <InkButton
@@ -299,9 +304,11 @@ export const FreePreviewPage: React.FC = () => {
                   <div className="preview-story-box__swash" aria-hidden="true">
                     <SaffronSwash variant="short" />
                   </div>
-                  <p lang="hi" className="preview-story-box__hi-body hindi-reading">
-                    {pageData.hindiText}
-                  </p>
+                  <StoryBlocksView
+                    blocks={pageData.blocks}
+                    hindiText={pageData.hindiText}
+                    className="preview-story-box__hi-body"
+                  />
                   <div className="preview-story-box__footer">
                     <InkButton
                       to={`/books/${book.slug}`}

@@ -3,12 +3,12 @@ import {HERO_SCENES, type SceneItem} from '../data/books';
 import {SceneStrip} from './SceneStrip';
 
 const sketches: SceneItem[] = [
-  ['A question','जामवंत का प्रश्न','Jamvant at sunset, one paw outstretched'],
-  ['The ring','राम की मुद्रिका','Hanuman looks at the ring in his palm'],
-  ['A blessing','जामवंत का आशीर्वाद','Jamvant blesses Hanuman by the shore'],
-  ['The resolve','उड़ान का संकल्प','Hanuman rises above the sea as his scarf catches the wind'],
-].map(([title,hindiCaption,alt],i)=>({
-  id:'mentor-'+i,title,hindiCaption,englishCaption:alt+'.',alt,image:'/art/jamvant-'+i+'.webp'
+  ['A question','जामवंत का प्रश्न','Jamvant at sunset, one paw outstretched','/art/gallery-jamvant-portrait.webp'],
+  ['The shoreline','सागर तट पर चिंतन','Elder Jamvant beside young Hanuman overlooking the restless waves','/art/library-shoreline-hanuman.webp'],
+  ['A blessing','जामवंत का आशीर्वाद','Jamvant awakens Hanuman’s forgotten strength','/art/reader-jamvant-hanuman.webp'],
+  ['The leap','सूर्य की ओर छलाँग','Child Hanuman leaping eagerly toward the glowing morning sun','/art/preview-bal-hanuman-sun.webp'],
+].map(([title,hindiCaption,alt,image],i)=>({
+  id:'mentor-'+i,title,hindiCaption,englishCaption:alt+'.',alt,image
 }));
 
 export function SketchShelf(){

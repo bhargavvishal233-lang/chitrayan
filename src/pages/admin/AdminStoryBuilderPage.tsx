@@ -15,6 +15,7 @@ import { parseValidatedStoryZip, validateStoryJsonInput } from '../../lib/zipPar
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { Dialog } from '../../components/Dialog';
 import { BotanicalCorner, SaffronSwash } from '../../components/SketchIcons';
+import { StoryBlocksView } from '../../components/StoryBlocksView';
 
 function reindexPages(list: StoryPageDraft[], samplePageCount = 3): StoryPageDraft[] {
   return list.map((p, idx) => {
@@ -55,6 +56,10 @@ export const AdminStoryBuilderPage: React.FC = () => {
   const [dirty, setDirty] = useState(false);
 
   const [extendedPreview, setExtendedPreview] = useState<Record<string, unknown> | null>(null);
+  const [snapshots, setSnapshots] = useState<
+    Array<{ snapshotId: string; createdAt: string; actorUid: string; reason: string; pageCount: number }>
+  >([]);
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState('');
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [stagedZipMediaCount, setStagedZipMediaCount] = useState(0);
@@ -86,6 +91,8 @@ export const AdminStoryBuilderPage: React.FC = () => {
       if (stRes.ok) {
         setPages(stRes.pages);
         setChapters(stRes.chapters);
+        setSnapshots(stRes.snapshots ?? []);
+        setSelectedSnapshotId(stRes.snapshots?.[0]?.snapshotId ?? '');
         setSampleCount(Number(stRes.book?.samplePageCount ?? 3));
         setSelectedIdx(0);
         setUndoStack([]);
@@ -173,6 +180,25 @@ export const AdminStoryBuilderPage: React.FC = () => {
     commitPagesChange(next);
   };
 
+  const updateCurrentPageBlocks = (
+    nextBlocks: Array<{ text: string; speaker?: string }>,
+  ) => {
+    const joined = nextBlocks
+      .map((b) => (b.speaker ? `${b.speaker}: “${b.text}”` : b.text))
+      .join('\n\n');
+    updateCurrentPage({ blocks: nextBlocks, hindiText: joined });
+  };
+
+  const handleSampleCountChange = (rawVal: number) => {
+    const maxAllowed = Math.max(1, pages.length || 27);
+    const nextSample = Math.max(0, Math.min(maxAllowed, Math.floor(rawVal)));
+    setSampleCount(nextSample);
+    setUndoStack((prev) => [...prev.slice(-19), pages]);
+    setRedoStack([]);
+    setPages((prev) => reindexPages(prev, nextSample));
+    setDirty(true);
+  };
+
   const handleAddPage = () => {
     const nextNum = pages.length + 1;
     const newPage: StoryPageDraft = {
@@ -253,7 +279,24 @@ export const AdminStoryBuilderPage: React.FC = () => {
     }
     setDirty(false);
     showToast('Published draft pages live to previewPages & protectedBooks!');
-    await refreshCatalogue();
+    await Promise.all([refreshCatalogue(), loadAll(bookSlug)]);
+  };
+
+  const handleRestoreSnapshot = async () => {
+    if (!selectedSnapshotId) return;
+    const res = await withAdminAuth((token) =>
+      adminStoryAction(token, {
+        action: 'restore_snapshot',
+        bookSlug,
+        snapshotId: selectedSnapshotId,
+      }),
+    );
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    showToast('Restored previous snapshot version into Story Builder draft.');
+    await loadAll(bookSlug);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -270,8 +313,10 @@ export const AdminStoryBuilderPage: React.FC = () => {
             tier: idx + 1 <= sampleCount ? 'preview' : 'protected',
             chapterId: null,
             chapterTitle: '',
+            sectionLabel: null,
             hindiTitle: '',
             englishSubtitle: null,
+            blocks: undefined,
             hindiText: '',
             englishText: null,
             characterName: null,
@@ -317,8 +362,10 @@ export const AdminStoryBuilderPage: React.FC = () => {
             tier: (p.pageNumber ?? idx + 1) <= sampleCount ? 'preview' : 'protected',
             chapterId: null,
             chapterTitle: p.chapterTitle || '',
+            sectionLabel: p.sectionLabel ?? null,
             hindiTitle: p.hindiTitle || '',
             englishSubtitle: p.englishSubtitle ?? null,
+            blocks: p.blocks,
             hindiText: p.hindiText || '',
             englishText: p.englishText ?? null,
             characterName: p.characterName ?? null,
@@ -374,8 +421,26 @@ export const AdminStoryBuilderPage: React.FC = () => {
       return;
     }
     setExtendedPreview(null);
-    if (res.pages) setPages(res.pages);
-    showToast('27-page Extended Edition staged cleanly into draft (existing purchases/progress preserved).');
+    await loadAll('samudra-ke-us-paar');
+    await refreshCatalogue();
+    showToast('27-page Extended Edition applied & synced (existing purchases/progress preserved).');
+  };
+
+  const handleRollbackExtended27 = async () => {
+    const res = await withAdminAuth((token) =>
+      adminStoryAction(token, {
+        action: 'rollback_extended_samudra',
+        bookSlug: 'samudra-ke-us-paar',
+      }),
+    );
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    setExtendedPreview(null);
+    await loadAll('samudra-ke-us-paar');
+    await refreshCatalogue();
+    showToast('Rolled back extended edition from saved migration backup.');
   };
 
   const publicArtOptions = mediaAssets.filter((a) => a.tier === 'public');
@@ -462,6 +527,40 @@ export const AdminStoryBuilderPage: React.FC = () => {
         </div>
 
         <div className="admin-chip-row">
+          {snapshots.length > 0 && (
+            <>
+              <select
+                aria-label="Select version snapshot to restore"
+                value={selectedSnapshotId}
+                onChange={(e) => setSelectedSnapshotId(e.target.value)}
+                style={{
+                  padding: '4px 8px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--adm-border-strong)',
+                  background: 'var(--adm-card)',
+                  color: 'var(--adm-ink)',
+                  fontSize: '0.82rem',
+                }}
+              >
+                {snapshots.map((s) => (
+                  <option key={s.snapshotId} value={s.snapshotId}>
+                    {new Date(s.createdAt).toLocaleString('en-IN', {
+                      dateStyle: 'short',
+                      timeStyle: 'short',
+                    })}{' '}
+                    · {s.pageCount}p ({s.reason})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="admin-chip"
+                onClick={handleRestoreSnapshot}
+              >
+                Restore Snapshot
+              </button>
+            </>
+          )}
           <button
             type="button"
             className={`admin-chip ${previewDevice === 'desktop' ? 'is-active' : ''}`}
@@ -529,7 +628,7 @@ export const AdminStoryBuilderPage: React.FC = () => {
                   }}
                 >
                   <img
-                    src={p.imagePath || '/art/library-shoreline-hanuman.webp'}
+                    src={p.previewUrl || p.imagePath || '/art/library-shoreline-hanuman.webp'}
                     alt=""
                     className="sb-thumb-img"
                   />
@@ -624,18 +723,22 @@ export const AdminStoryBuilderPage: React.FC = () => {
                     <>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <small style={{ letterSpacing: '0.1em', textTransform: 'uppercase', color: '#91401B' }}>
-                          {currentPage.chapterTitle || `Page ${String(currentPage.pageNumber).padStart(2, '0')}`}
+                          {currentPage.sectionLabel || currentPage.chapterTitle || `Page ${String(currentPage.pageNumber).padStart(2, '0')}`}
                         </small>
-                        {currentPage.decorativeElement === 'botanical' && <BotanicalCorner />}
+                        {currentPage.decorativeElement === 'botanical' && (
+                          <span style={{ width: '52px', height: '40px', display: 'inline-flex', opacity: 0.72 }}>
+                            <BotanicalCorner />
+                          </span>
+                        )}
                       </div>
 
-                      {currentPage.imagePath && (
+                      {(currentPage.previewUrl || currentPage.imagePath) && (
                         <img
-                          src={currentPage.imagePath}
+                          src={currentPage.previewUrl || currentPage.imagePath || ''}
                           alt={currentPage.altText}
                           style={{
                             width: '100%',
-                            maxHeight: '280px',
+                            maxHeight: '300px',
                             objectFit: 'contain',
                             borderRadius: '8px',
                           }}
@@ -670,18 +773,21 @@ export const AdminStoryBuilderPage: React.FC = () => {
                         )}
                       </div>
 
-                      <p
-                        lang="hi"
-                        className="hindi-reading"
+                      <div
                         style={{
                           fontSize:
-                            currentPage.typography === 'large-devanagari' ? '1.25rem' : '1.08rem',
-                          lineHeight: 1.85,
-                          margin: 0,
+                            currentPage.typography === 'large-devanagari'
+                              ? '1.22rem'
+                              : currentPage.typography === 'compact'
+                                ? '0.96rem'
+                                : '1.08rem',
                         }}
                       >
-                        {currentPage.hindiText || '— Narration not yet written —'}
-                      </p>
+                        <StoryBlocksView
+                          blocks={currentPage.blocks}
+                          hindiText={currentPage.hindiText}
+                        />
+                      </div>
 
                       {currentPage.englishText && (
                         <p style={{ fontStyle: 'italic', color: '#5A4331', margin: 0 }}>
@@ -689,20 +795,21 @@ export const AdminStoryBuilderPage: React.FC = () => {
                         </p>
                       )}
 
-                      {currentPage.characterDialogue && (
-                        <blockquote
-                          style={{
-                            margin: 0,
-                            padding: '10px 14px',
-                            borderLeft: '3px solid #D58728',
-                            background: 'rgba(255,250,240,0.85)',
-                            borderRadius: '6px',
-                          }}
-                        >
-                          {currentPage.characterName && <strong>{currentPage.characterName}: </strong>}
-                          <span>{currentPage.characterDialogue}</span>
-                        </blockquote>
-                      )}
+                      {(!currentPage.blocks || currentPage.blocks.length === 0) &&
+                        currentPage.characterDialogue && (
+                          <blockquote
+                            style={{
+                              margin: 0,
+                              padding: '10px 14px',
+                              borderLeft: '3px solid #D58728',
+                              background: 'rgba(255,250,240,0.85)',
+                              borderRadius: '6px',
+                            }}
+                          >
+                            {currentPage.characterName && <strong>{currentPage.characterName}: </strong>}
+                            <span>{currentPage.characterDialogue}</span>
+                          </blockquote>
+                        )}
                     </>
                   )}
                 </div>
@@ -733,7 +840,112 @@ export const AdminStoryBuilderPage: React.FC = () => {
                     />
                   </div>
                   <div className="admin-input-group admin-input-group--full">
-                    <label htmlFor="sb-hi-b">Hindi Narration</label>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: '6px',
+                      }}
+                    >
+                      <label style={{ margin: 0 }}>
+                        Structured Dialogues &amp; Narration Blocks ({currentPage.blocks?.length ?? 0})
+                      </label>
+                      <button
+                        type="button"
+                        className="admin-mini-btn"
+                        onClick={() => {
+                          const existing = currentPage.blocks ?? [];
+                          updateCurrentPageBlocks([...existing, { text: '' }]);
+                        }}
+                      >
+                        + Add Block
+                      </button>
+                    </div>
+                    {currentPage.blocks && currentPage.blocks.length > 0 ? (
+                      <div style={{ display: 'grid', gap: '8px' }}>
+                        {currentPage.blocks.map((blk, bIdx) => (
+                          <div
+                            key={bIdx}
+                            style={{
+                              display: 'grid',
+                              gap: '6px',
+                              padding: '8px',
+                              border: '1px solid var(--adm-border)',
+                              borderRadius: '8px',
+                              background: 'rgba(255, 250, 240, 0.7)',
+                            }}
+                          >
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                              <input
+                                aria-label={`Block ${bIdx + 1} speaker`}
+                                value={blk.speaker || ''}
+                                placeholder="Speaker (blank for narration, e.g. जामवंत, हनुमान, माता सीता)"
+                                style={{ flex: 1 }}
+                                onChange={(e) => {
+                                  const next = [...(currentPage.blocks ?? [])];
+                                  next[bIdx] = {
+                                    text: blk.text,
+                                    ...(e.target.value ? { speaker: e.target.value } : {}),
+                                  };
+                                  updateCurrentPageBlocks(next);
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="admin-mini-btn"
+                                disabled={bIdx === 0}
+                                onClick={() => {
+                                  const next = [...(currentPage.blocks ?? [])];
+                                  const [item] = next.splice(bIdx, 1);
+                                  next.splice(bIdx - 1, 0, item);
+                                  updateCurrentPageBlocks(next);
+                                }}
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-mini-btn"
+                                disabled={bIdx === (currentPage.blocks?.length ?? 1) - 1}
+                                onClick={() => {
+                                  const next = [...(currentPage.blocks ?? [])];
+                                  const [item] = next.splice(bIdx, 1);
+                                  next.splice(bIdx + 1, 0, item);
+                                  updateCurrentPageBlocks(next);
+                                }}
+                              >
+                                ↓
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-mini-btn"
+                                onClick={() => {
+                                  const next = (currentPage.blocks ?? []).filter((_, i) => i !== bIdx);
+                                  updateCurrentPageBlocks(next);
+                                }}
+                              >
+                                Remove
+                              </button>
+                            </div>
+                            <textarea
+                              aria-label={`Block ${bIdx + 1} Hindi text`}
+                              rows={2}
+                              lang="hi"
+                              value={blk.text}
+                              onChange={(e) => {
+                                const next = [...(currentPage.blocks ?? [])];
+                                next[bIdx] = { ...blk, text: e.target.value };
+                                updateCurrentPageBlocks(next);
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="admin-input-group admin-input-group--full">
+                    <label htmlFor="sb-hi-b">Hindi Narration (Plain Fallback)</label>
                     <textarea
                       id="sb-hi-b"
                       rows={4}
@@ -779,6 +991,18 @@ export const AdminStoryBuilderPage: React.FC = () => {
             <strong>Page Settings</strong>
             {currentPage && (
               <div style={{ display: 'grid', gap: '10px' }}>
+                <div className="admin-input-group">
+                  <label htmlFor="sb-preview-limit">Free Preview Pages (1–N)</label>
+                  <input
+                    id="sb-preview-limit"
+                    type="number"
+                    min={0}
+                    max={Math.max(1, pages.length)}
+                    value={sampleCount}
+                    onChange={(e) => handleSampleCountChange(Number(e.target.value))}
+                  />
+                </div>
+
                 <div className="admin-input-group">
                   <label htmlFor="sb-tier">Access Tier</label>
                   <select
@@ -995,7 +1219,14 @@ export const AdminStoryBuilderPage: React.FC = () => {
                 className="admin-btn admin-btn--primary"
                 onClick={handleApplyExtended27}
               >
-                Stage 27-Page Layout into Story Draft
+                Apply 27-Page Edition
+              </button>
+              <button
+                type="button"
+                className="admin-btn"
+                onClick={handleRollbackExtended27}
+              >
+                Rollback Backup
               </button>
               <button type="button" className="admin-btn" onClick={() => setExtendedPreview(null)}>
                 Cancel

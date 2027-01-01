@@ -1,12 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { SAMUDRA_CHAPTERS, type ChapterDefinition } from '../data/samplePages';
 import type { ReaderPageItem } from '../lib/backendApi';
-import { trackStoreAnalytics } from '../lib/adminApi';
+import { submitBookReview, trackStoreAnalytics } from '../lib/adminApi';
 import { useStore } from '../state/storeContext';
 import { formatInrFromPaise } from '../utils/currency';
+import {
+  type FontScaleLevel,
+  loadReaderPrefs,
+  playPageTurnSound,
+  saveReaderPrefs,
+} from '../utils/readerSound';
 import { PageControls } from '../components/PageControls';
 import { EmptyState } from '../components/EmptyState';
 import { InkButton } from '../components/InkButton';
+import { StoryBlocksView } from '../components/StoryBlocksView';
 import {
   BotanicalCorner,
   IconArrowLeft,
@@ -14,10 +22,13 @@ import {
   IconChapters,
   IconClose,
   IconFullscreen,
+  LotusDivider,
   SaffronSwash,
 } from '../components/SketchIcons';
 import { usePageMeta } from '../utils/usePageMeta';
 import './ReaderPage.css';
+
+const DUST_PARTICLES = [0, 1, 2, 3, 4, 5, 6] as const;
 
 export const ReaderPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
@@ -40,6 +51,7 @@ export const ReaderPage: React.FC = () => {
     isPageBookmarked,
     loadEntitledBookPages,
     refreshAccountSnapshot,
+    withAdminAuth,
     showToast,
   } = useStore();
 
@@ -47,18 +59,36 @@ export const ReaderPage: React.FC = () => {
   const owned = book ? isBookOwned(book.slug) : false;
 
   const [allPages, setAllPages] = useState<ReaderPageItem[]>([]);
+  const [chaptersMeta, setChaptersMeta] = useState<ChapterDefinition[]>([]);
+  const [editionCredit, setEditionCredit] = useState<string | null>(null);
   const [pagesLoading, setPagesLoading] = useState(false);
   const [pagesError, setPagesError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  const initialPrefs = useMemo(() => loadReaderPrefs(), []);
+  const [fontScale, setFontScale] = useState<FontScaleLevel>(initialPrefs.fontScale);
+  const [soundMuted, setSoundMuted] = useState<boolean>(initialPrefs.soundMuted);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
-  const [largeText, setLargeText] = useState(false);
+  const [jumpInput, setJumpInput] = useState('');
   const [curlKey, setCurlKey] = useState(0);
+  const [turnDirection, setTurnDirection] = useState<'open' | 'next' | 'prev'>('open');
+  const [showCompletion, setShowCompletion] = useState(false);
+
+  const [rating, setRating] = useState(5);
+  const [reviewText, setReviewText] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewSubmitted, setReviewSubmitted] = useState(false);
+
   const readerRootRef = useRef<HTMLDivElement>(null);
   const chaptersToggleRef = useRef<HTMLButtonElement>(null);
   const chapterBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const textScrollRef = useRef<HTMLDivElement>(null);
   const touchStartX = useRef<number | null>(null);
+
+  useEffect(() => {
+    saveReaderPrefs({ fontScale, soundMuted });
+  }, [fontScale, soundMuted]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -71,6 +101,7 @@ export const ReaderPage: React.FC = () => {
   // Load protected + preview pages strictly from authenticated server endpoint.
   useEffect(() => {
     setAllPages([]);
+    setChaptersMeta([]);
     setPagesError(null);
 
     if (!authReady || isLoadingAccount || !isSignedIn || !book || !owned || !firebaseConfigured) {
@@ -91,6 +122,12 @@ export const ReaderPage: React.FC = () => {
           return;
         }
         setAllPages(res.pages);
+        if (Array.isArray(res.chapters) && res.chapters.length > 0) {
+          setChaptersMeta(res.chapters);
+        } else if (book.slug === 'samudra-ke-us-paar') {
+          setChaptersMeta(SAMUDRA_CHAPTERS);
+        }
+        if (res.credit) setEditionCredit(res.credit);
       })
       .finally(() => {
         if (!ac.signal.aborted) setPagesLoading(false);
@@ -116,12 +153,15 @@ export const ReaderPage: React.FC = () => {
     ? getReadingProgress(book.slug)
     : { lastPage: 1, bookmarks: [], updatedAtIso: '' };
 
-  const totalPages = book?.totalPages || allPages.length || 10;
+  const totalPages = Math.max(allPages.length || 0, book?.totalPages || 27);
   const pageParamRaw = searchParams.get('page');
   const parsedParam = pageParamRaw !== null ? Number(pageParamRaw) : savedProgress.lastPage;
   const currentPage = Number.isFinite(parsedParam)
     ? Math.max(1, Math.min(totalPages, Math.floor(parsedParam)))
     : 1;
+
+  const progressPct = Math.round((currentPage / Math.max(totalPages, 1)) * 100);
+  const isBookCompleted = currentPage >= totalPages || showCompletion;
 
   usePageMeta({
     title: book
@@ -153,39 +193,60 @@ export const ReaderPage: React.FC = () => {
     pagesError,
     allPages.length,
     currentPage,
+    totalPages,
     searchParams,
     setSearchParams,
     setLastReadPage,
   ]);
 
+  useEffect(() => {
+    if (textScrollRef.current) {
+      textScrollRef.current.scrollTop = 0;
+    }
+  }, [currentPage, showCompletion]);
+
   const goToPage = useCallback(
     (nextPage: number) => {
       const clamped = Math.max(1, Math.min(totalPages, nextPage));
+      setShowCompletion(false);
       if (clamped !== currentPage) {
+        setTurnDirection(clamped > currentPage ? 'next' : 'prev');
         setCurlKey((k) => k + 1);
+        playPageTurnSound(soundMuted);
         setSearchParams({ page: String(clamped) }, { replace: false });
       }
     },
-    [currentPage, totalPages, setSearchParams],
+    [currentPage, totalPages, soundMuted, setSearchParams],
   );
 
   const handleStartOver = useCallback(() => {
     if (!book) return;
     setChaptersOpen(false);
+    setShowCompletion(false);
+    setTurnDirection('open');
     setCurlKey((k) => k + 1);
+    playPageTurnSound(soundMuted);
     setSearchParams({ page: '1' }, { replace: false });
     void resetReadingProgress(book.slug);
     showToast('Restarted at page 1');
-  }, [book, resetReadingProgress, setSearchParams, showToast]);
+  }, [book, soundMuted, resetReadingProgress, setSearchParams, showToast]);
 
   const handleNextOrFinish = useCallback(() => {
     if (currentPage >= totalPages) {
-      showToast(`Finished reading "${book?.title ?? 'story'}"`);
-      navigate('/my-books');
+      setTurnDirection('next');
+      setShowCompletion(true);
+      playPageTurnSound(soundMuted);
+      if (book) trackStoreAnalytics('book_complete', book.slug);
       return;
     }
     goToPage(currentPage + 1);
-  }, [currentPage, totalPages, book?.title, navigate, goToPage, showToast]);
+  }, [currentPage, totalPages, book, soundMuted, goToPage]);
+
+  const handleCycleFontScale = () => {
+    setFontScale((prev) =>
+      prev === 'normal' ? 'large' : prev === 'large' ? 'xlarge' : 'normal',
+    );
+  };
 
   const handleToggleFullscreen = async () => {
     const el = readerRootRef.current;
@@ -224,10 +285,18 @@ export const ReaderPage: React.FC = () => {
   useEffect(() => {
     if (!book || !isSignedIn || !owned) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
       if (e.key === 'Escape') {
         if (chaptersOpen) {
           e.preventDefault();
           closeChapters(true);
+          return;
+        }
+        if (showCompletion) {
+          e.preventDefault();
+          setShowCompletion(false);
           return;
         }
         if (document.fullscreenElement) {
@@ -237,20 +306,56 @@ export const ReaderPage: React.FC = () => {
         }
         return;
       }
-      if (chaptersOpen) return;
+      if (chaptersOpen || showCompletion) return;
       if (e.key === 'ArrowLeft' && currentPage > 1) {
         e.preventDefault();
         goToPage(currentPage - 1);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        if (currentPage < totalPages) {
-          goToPage(currentPage + 1);
-        }
+        handleNextOrFinish();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [book, isSignedIn, owned, currentPage, totalPages, goToPage, navigate, chaptersOpen, closeChapters]);
+  }, [book, isSignedIn, owned, currentPage, chaptersOpen, showCompletion, goToPage, handleNextOrFinish, navigate, closeChapters]);
+
+  const effectiveChapters: ChapterDefinition[] = useMemo(() => {
+    if (chaptersMeta.length > 0) return chaptersMeta;
+    if (book?.slug === 'samudra-ke-us-paar') return SAMUDRA_CHAPTERS;
+    if (allPages.length === 0) return [];
+    return [
+      {
+        chapterId: 'ch-1',
+        order: 1,
+        title: book?.title || 'Story Chapters',
+        hindiTitle: book?.hindiTitle || 'अध्याय',
+        startPage: 1,
+        endPage: allPages.length,
+        thumbnailPath: book?.coverPortraitImage || '/art/library-shoreline-hanuman.webp',
+      },
+    ];
+  }, [chaptersMeta, book, allPages.length]);
+
+  const handleSubmitCompletionReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!book || !reviewText.trim()) return;
+    setSubmittingReview(true);
+    const res = await withAdminAuth((token) =>
+      submitBookReview(token, {
+        bookSlug: book.slug,
+        rating,
+        comment: reviewText.trim(),
+      }),
+    );
+    setSubmittingReview(false);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    setReviewText('');
+    setReviewSubmitted(true);
+    showToast('Your reflection has been submitted cleanly.');
+  };
 
   if (!book) {
     return (
@@ -331,7 +436,7 @@ export const ReaderPage: React.FC = () => {
               {book.availability === 'available' ? (
                 <>
                   <InkButton to={`/checkout/${book.slug}`} variant="primary">
-                    Buy eBook {priceLabel}
+                    Buy Complete Book {priceLabel}
                   </InkButton>
                   <InkButton to={`/books/${book.slug}/preview?page=1`} variant="outline">
                     Free Preview (Pages 1–{book.samplePageCount || 3})
@@ -377,9 +482,23 @@ export const ReaderPage: React.FC = () => {
 
   const pageContent = allPages.find((p) => p.pageNumber === currentPage) ?? allPages[currentPage - 1];
   const bookmarkedThisPage = isPageBookmarked(book.slug, currentPage);
+  const currentChapter =
+    effectiveChapters.find((ch) => currentPage >= ch.startPage && currentPage <= ch.endPage) ??
+    effectiveChapters[0];
+  const runningSection =
+    pageContent?.sectionLabel || currentChapter?.hindiTitle || book.hindiTitle || book.title;
+  const displayCredit =
+    editionCredit || book.credit || 'रामायण का रचनात्मक पुनर्कथन · एआई की सहायता से बने चित्र';
 
   return (
-    <div ref={readerRootRef} className="reader-page">
+    <div ref={readerRootRef} className="reader-page reader--book-open">
+      {/* Subtle floating golden dust particles — gracefully disabled under prefers-reduced-motion */}
+      <div className="reader-dust-layer" aria-hidden="true">
+        {DUST_PARTICLES.map((idx) => (
+          <span key={idx} className={`reader-dust-mote reader-dust-mote--${idx}`} />
+        ))}
+      </div>
+
       <header className="reader-bar">
         <div className="container-sketch reader-bar__inner">
           <Link to="/my-books" className="reader-bar__back">
@@ -388,10 +507,15 @@ export const ReaderPage: React.FC = () => {
           </Link>
 
           <div className="reader-bar__center">
-            <span className="reader-bar__title">{book.title}</span>
-            <span className="reader-bar__swash" aria-hidden="true">
-              <SaffronSwash variant="underline" />
+            <span className="reader-bar__title">
+              {book.hindiTitle ? `${book.hindiTitle} · ${book.title}` : book.title}
             </span>
+            <div className="reader-bar__progress-row">
+              <span className="reader-bar__pct">
+                {currentPage}/{totalPages} · {progressPct}%
+              </span>
+              {isBookCompleted && <span className="reader-bar__done-pill">Completed</span>}
+            </div>
           </div>
 
           <div className="reader-bar__actions">
@@ -419,6 +543,17 @@ export const ReaderPage: React.FC = () => {
             >
               <IconChapters size={20} />
               <span className="reader-bar__btn-label">Chapters</span>
+            </button>
+
+            <button
+              type="button"
+              className={`reader-bar__icon-btn ${soundMuted ? '' : 'is-active'}`}
+              aria-pressed={!soundMuted}
+              aria-label={soundMuted ? 'Unmute page turn sound' : 'Mute page turn sound'}
+              title={soundMuted ? 'Page sound muted' : 'Page sound on'}
+              onClick={() => setSoundMuted((m) => !m)}
+            >
+              <span aria-hidden="true">{soundMuted ? '🔇' : '🔊'}</span>
             </button>
 
             <button
@@ -454,6 +589,9 @@ export const ReaderPage: React.FC = () => {
             </button>
           </div>
         </div>
+        <div className="reader-bar__track" aria-hidden="true">
+          <div className="reader-bar__track-fill" style={{ width: `${progressPct}%` }} />
+        </div>
       </header>
 
       {chaptersOpen && (
@@ -466,20 +604,102 @@ export const ReaderPage: React.FC = () => {
           <div className="container-sketch reader-chapters-drawer__inner">
             <div className="reader-chapters-drawer__head">
               <div>
-                <h2 className="reader-chapters-drawer__title">Chapters</h2>
+                <h2 className="reader-chapters-drawer__title">
+                  अध्याय सूची · Chapters ({effectiveChapters.length})
+                </h2>
                 <p className="reader-chapters-drawer__sub">
-                  Use arrow keys or Tab to jump to any spread ({currentPage} of {totalPages})
+                  Page {currentPage} of {totalPages} ({progressPct}% completed)
+                  {currentChapter ? ` · ${currentChapter.title}` : ''}
                 </p>
               </div>
-              <button
-                type="button"
-                className="reader-chapters-drawer__close"
-                aria-label="Close chapters"
-                onClick={() => closeChapters(true)}
-              >
-                <IconClose size={20} />
-              </button>
+              <div className="reader-chapters-drawer__quick">
+                <form
+                  className="reader-jump-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const p = Number(jumpInput);
+                    if (Number.isFinite(p) && p >= 1 && p <= totalPages) {
+                      goToPage(Math.floor(p));
+                      closeChapters(false);
+                      setJumpInput('');
+                    }
+                  }}
+                >
+                  <label htmlFor="reader-jump-page" className="sr-only">
+                    Jump to page number
+                  </label>
+                  <input
+                    id="reader-jump-page"
+                    type="number"
+                    min={1}
+                    max={totalPages}
+                    value={jumpInput}
+                    onChange={(e) => setJumpInput(e.target.value)}
+                    placeholder={`1–${totalPages}`}
+                    className="reader-jump-form__input"
+                  />
+                  <button type="submit" className="reader-jump-form__btn">
+                    Go
+                  </button>
+                </form>
+
+                {savedProgress.lastPage > 1 && savedProgress.lastPage !== currentPage && (
+                  <button
+                    type="button"
+                    className="reader-jump-form__btn"
+                    onClick={() => {
+                      goToPage(savedProgress.lastPage);
+                      closeChapters(false);
+                    }}
+                  >
+                    Continue ({savedProgress.lastPage})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="reader-chapters-drawer__close"
+                  aria-label="Close chapters"
+                  onClick={() => closeChapters(true)}
+                >
+                  <IconClose size={20} />
+                </button>
+              </div>
             </div>
+
+            {effectiveChapters.length > 0 && (
+              <div className="reader-chapter-cards" role="group" aria-label="Story chapter cards">
+                {effectiveChapters.map((ch) => {
+                  const isActiveCh = currentPage >= ch.startPage && currentPage <= ch.endPage;
+                  return (
+                    <button
+                      key={ch.chapterId}
+                      type="button"
+                      className={`reader-chapter-card ${isActiveCh ? 'is-active' : ''}`}
+                      onClick={() => {
+                        goToPage(ch.startPage);
+                        closeChapters(false);
+                      }}
+                    >
+                      <img
+                        src={ch.thumbnailPath}
+                        alt=""
+                        className="reader-chapter-card__thumb"
+                        loading="lazy"
+                      />
+                      <span className="reader-chapter-card__meta">
+                        <strong lang="hi" className="hindi-display">
+                          {ch.hindiTitle ? `${ch.order}. ${ch.hindiTitle}` : ch.title}
+                        </strong>
+                        <span>
+                          Pages {ch.startPage}–{ch.endPage}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <ol className="reader-chapters-list">
               {allPages.map((chapter, idx) => {
@@ -524,9 +744,9 @@ export const ReaderPage: React.FC = () => {
                         <strong lang="hi" className="hindi-display">
                           {chapter.hindiTitle}
                         </strong>
-                        {chapter.englishSubtitle && (
+                        {(chapter.sectionLabel || chapter.englishSubtitle) && (
                           <span className="reader-chapters-item__en">
-                            {chapter.englishSubtitle}
+                            {chapter.sectionLabel || chapter.englishSubtitle}
                           </span>
                         )}
                       </span>
@@ -551,84 +771,200 @@ export const ReaderPage: React.FC = () => {
 
       <main
         id="main-content"
-        className={`app-main container-sketch reader-main ${largeText ? 'reader-main--large-text' : ''}`}
+        className={`app-main container-sketch reader-main reader-font--${fontScale}`}
         onTouchStart={(e) => {
           touchStartX.current = e.changedTouches[0]?.clientX ?? null;
         }}
         onTouchEnd={(e) => {
-          if (touchStartX.current === null) return;
+          if (touchStartX.current === null || showCompletion) return;
           const deltaX = (e.changedTouches[0]?.clientX ?? 0) - touchStartX.current;
           touchStartX.current = null;
           if (deltaX > 55 && currentPage > 1) {
             goToPage(currentPage - 1);
-          } else if (deltaX < -55 && currentPage < totalPages) {
-            goToPage(currentPage + 1);
+          } else if (deltaX < -55) {
+            handleNextOrFinish();
           }
         }}
       >
-        {pagesLoading ? (
+        {showCompletion ? (
+          <section className="reader-completion-card" aria-labelledby="completion-heading">
+            <BotanicalCorner className="reader-completion-card__corner reader-completion-card__corner--tl" />
+            <BotanicalCorner className="reader-completion-card__corner reader-completion-card__corner--tr" flipX />
+
+            <span className="reader-completion-card__badge">
+              Book Completed · {totalPages} / {totalPages} Illustrated Pages · 100%
+            </span>
+
+            <h1 id="completion-heading" lang="hi" className="reader-completion-card__title hindi-display">
+              इस बार सब साथ चलेंगे।
+            </h1>
+
+            <LotusDivider className="reader-completion-card__divider" />
+
+            <p className="reader-completion-card__sub">
+              You have completed <strong>{book.hindiTitle ?? book.title}</strong> ({book.title}).
+              Your reading progress and saved bookmarks remain preserved in your library.
+            </p>
+
+            <div className="reader-completion-card__actions">
+              <InkButton type="button" variant="primary" size="lg" onClick={handleStartOver}>
+                Read Again
+              </InkButton>
+              <InkButton to="/my-books" variant="outline" size="lg">
+                Back to My Books
+              </InkButton>
+              <InkButton to="/explore" variant="outline" size="lg">
+                Explore More Stories
+              </InkButton>
+            </div>
+
+            <div className="reader-completion-review">
+              <h2 className="reader-completion-review__heading">Rate this Book</h2>
+              {reviewSubmitted ? (
+                <p className="reader-completion-review__done" role="status">
+                  Thank you — your review note has been submitted.
+                </p>
+              ) : (
+                <form className="reader-completion-review__form" onSubmit={handleSubmitCompletionReview}>
+                  <div className="reader-completion-review__stars" role="radiogroup" aria-label="Book rating">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        aria-label={`${star} star${star > 1 ? 's' : ''}`}
+                        aria-pressed={rating === star}
+                        className={`reader-star-btn ${star <= rating ? 'is-filled' : ''}`}
+                        onClick={() => setRating(star)}
+                      >
+                        ★
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={2}
+                    maxLength={800}
+                    value={reviewText}
+                    onChange={(e) => setReviewText(e.target.value)}
+                    placeholder="Share a brief reflection on this 27-page edition…"
+                    required
+                  />
+                  <div className="reader-completion-review__submit">
+                    <InkButton type="submit" variant="outline" size="sm" loading={submittingReview}>
+                      Submit Rating &amp; Note
+                    </InkButton>
+                  </div>
+                </form>
+              )}
+            </div>
+          </section>
+        ) : pagesLoading ? (
           <div className="reader-loading">Loading story pages from private library…</div>
         ) : pageContent ? (
-          <article key={curlKey} className="book-spread" aria-label={`Story page ${currentPage} of ${totalPages}`}>
+          <article
+            key={curlKey}
+            className={`book-spread book-spread--turn-${turnDirection}`}
+            aria-label={`Story page ${currentPage} of ${totalPages}`}
+          >
             <div className="book-spread__binding">
               <div className="book-spread__page book-spread__page--left">
-                {pageContent.image ? (
-                  <picture>
-                    <source
-                      media="(max-width: 819px)"
-                      srcSet={pageContent.mobileImage ?? pageContent.image}
-                    />
-                    <img
-                      src={pageContent.image}
-                      alt={pageContent.alt}
-                      className="book-spread__art"
-                    />
-                  </picture>
-                ) : (
-                  <div className="reader-loading">
-                    Protected illustration queued for server delivery (`server-assets/`).
+                <div className="book-spread__folio-frame">
+                  <div className="book-spread__running-top" lang="hi">
+                    <span>चित्रायन / {book.series || 'रामायण'}</span>
+                    <span>{runningSection}</span>
                   </div>
-                )}
+
+                  {currentPage === 1 && book.hindiTitle && (
+                    <p lang="hi" className="book-spread__cover-masthead hindi-display">
+                      {book.hindiTitle}
+                    </p>
+                  )}
+
+                  <div className="book-spread__art-stage">
+                    {pageContent.image ? (
+                      <picture key={pageContent.image}>
+                        <source
+                          media="(max-width: 819px)"
+                          srcSet={pageContent.mobileImage ?? pageContent.image}
+                        />
+                        <img
+                          src={pageContent.image}
+                          alt={pageContent.alt}
+                          className="book-spread__art"
+                        />
+                      </picture>
+                    ) : (
+                      <div className="reader-loading">
+                        Protected illustration queued for server delivery (`server-assets/`).
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="book-spread__running-bottom" lang="hi">
+                    <span>{currentChapter?.title || book.title}</span>
+                    <span>{String(currentPage).padStart(2, '0')} / {totalPages}</span>
+                  </div>
+                </div>
               </div>
 
               <div className="book-spread__spine" aria-hidden="true" />
 
               <div className="book-spread__page book-spread__page--right">
-                <BotanicalCorner className="book-spread__corner" />
-                <div className="book-spread__top-tools">
-                  <button
-                    type="button"
-                    className={`book-spread__text-toggle ${largeText ? 'is-active' : ''}`}
-                    aria-pressed={largeText}
-                    onClick={() => setLargeText((v) => !v)}
-                  >
-                    {largeText ? 'Default text' : 'Aa + Larger text'}
-                  </button>
-                  <span className="book-spread__demo-badge">
-                    Original Hindi retelling · Protected edition
-                  </span>
-                </div>
+                <div className="book-spread__folio-frame book-spread__folio-frame--right">
+                  <BotanicalCorner className="book-spread__corner" />
 
-                <div className="book-spread__text-wrap">
-                  <h1 lang="hi" className="book-spread__hi-title hindi-display">
-                    {pageContent.hindiTitle}
-                  </h1>
-                  <div className="book-spread__swash" aria-hidden="true">
-                    <SaffronSwash variant="wide" />
+                  <div className="book-spread__top-tools">
+                    <button
+                      type="button"
+                      className={`book-spread__text-toggle ${fontScale !== 'normal' ? 'is-active' : ''}`}
+                      onClick={handleCycleFontScale}
+                    >
+                      {fontScale === 'normal'
+                        ? 'Aa · Standard'
+                        : fontScale === 'large'
+                          ? 'Aa · Large'
+                          : 'Aa · Extra Large'}
+                    </button>
+                    <span className="book-spread__demo-badge" lang="hi">
+                      {runningSection}
+                    </span>
                   </div>
-                  <p lang="hi" className="book-spread__hi-body hindi-reading">
-                    {pageContent.hindiText}
-                  </p>
-                </div>
 
-                {pageContent.vignetteImage && (
-                  <img
-                    src={pageContent.vignetteImage}
-                    alt=""
-                    aria-hidden="true"
-                    className="book-spread__vignette"
-                  />
-                )}
+                  <div ref={textScrollRef} className="book-spread__text-scroll">
+                    <div className="book-spread__text-wrap">
+                      <h1 lang="hi" className="book-spread__hi-title hindi-display">
+                        {pageContent.hindiTitle}
+                      </h1>
+                      <div className="book-spread__swash" aria-hidden="true">
+                        <SaffronSwash variant="wide" />
+                      </div>
+                      <StoryBlocksView
+                        blocks={pageContent.blocks}
+                        hindiText={pageContent.hindiText}
+                        className="book-spread__hi-blocks"
+                      />
+                    </div>
+
+                    {pageContent.vignetteImage && (
+                      <img
+                        src={pageContent.vignetteImage}
+                        alt=""
+                        aria-hidden="true"
+                        className="book-spread__vignette"
+                      />
+                    )}
+                  </div>
+
+                  <div className="book-spread__running-bottom book-spread__running-bottom--right" lang="hi">
+                    <span className="book-spread__credit-note">
+                      {currentPage >= totalPages
+                        ? displayCredit
+                        : `${book.hindiTitle || book.title} · ${book.editionLabel || 'भाग 1'}`}
+                    </span>
+                    <span>
+                      {String(currentPage).padStart(2, '0')} / {totalPages}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
           </article>
@@ -636,19 +972,21 @@ export const ReaderPage: React.FC = () => {
           <div className="reader-loading">Loading story page…</div>
         )}
 
-        <footer className="reader-footer">
-          <BotanicalCorner className="reader-footer__corner reader-footer__corner--left" flipY />
-          <PageControls
-            currentPage={currentPage}
-            totalPages={totalPages}
-            onPrev={() => goToPage(currentPage - 1)}
-            onNext={handleNextOrFinish}
-            onSelectPage={goToPage}
-            prevDisabled={currentPage <= 1}
-            nextLabel={currentPage >= totalPages ? 'Finish' : 'Next'}
-          />
-          <BotanicalCorner className="reader-footer__corner reader-footer__corner--right" flipX flipY />
-        </footer>
+        {!showCompletion && (
+          <footer className="reader-footer">
+            <BotanicalCorner className="reader-footer__corner reader-footer__corner--left" flipY />
+            <PageControls
+              currentPage={currentPage}
+              totalPages={totalPages}
+              onPrev={() => goToPage(currentPage - 1)}
+              onNext={handleNextOrFinish}
+              onSelectPage={goToPage}
+              prevDisabled={currentPage <= 1}
+              nextLabel={currentPage >= totalPages ? 'Complete Story' : 'Next'}
+            />
+            <BotanicalCorner className="reader-footer__corner reader-footer__corner--right" flipX flipY />
+          </footer>
+        )}
       </main>
     </div>
   );

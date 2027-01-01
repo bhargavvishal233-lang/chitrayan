@@ -97,8 +97,8 @@ export const AdminPage: React.FC = () => {
     setBookCollection((b.collection as 'Ramayana' | 'Mahabharata' | 'Krishna') || 'Ramayana');
     setBookAvailability(b.availability === 'available' ? 'available' : 'coming_soon');
     setBookPriceInr(typeof b.pricePaise === 'number' ? String(Math.round(b.pricePaise / 100)) : '');
-    setBookTotalPages(String(b.totalPages || 10));
-    setBookExtendedPages(String(b.plannedExtendedPages || b.totalPages || 10));
+    setBookTotalPages(String(b.totalPages || 27));
+    setBookExtendedPages(String(b.plannedExtendedPages || b.totalPages || 27));
     setBookSampleCount(String(b.samplePageCount ?? 0));
     setBookSynopsis(String(b.synopsis || ''));
   };

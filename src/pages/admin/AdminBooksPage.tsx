@@ -289,9 +289,11 @@ export const AdminBooksPage: React.FC = () => {
                           : 'Coming soon'}
                       </td>
                       <td>
-                        {String(b.totalPages || 0)}p (Ext {String(b.plannedExtendedPages || b.totalPages || 0)})
+                        {String(b.totalPages || 0)} Illustrated Pages
                         <br />
-                        <small>Free 1–{String(b.samplePageCount ?? 0)}</small>
+                        <small>
+                          {String(b.chaptersCount || 5)} Chapters • Free 1–{String(b.samplePageCount ?? 0)}
+                        </small>
                       </td>
                       <td>
                         <span className={`adm-status adm-status--${status}`}>{status}</span>
