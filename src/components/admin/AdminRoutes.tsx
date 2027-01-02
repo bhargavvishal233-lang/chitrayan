@@ -323,6 +323,18 @@ export const AdminRoutes: React.FC = () => (
       />
       <Route path="analytics" element={<AdminOverviewPage mode="analytics" />} />
       <Route
+        path="monetization"
+        element={
+          <RequireTier
+            minRole="owner"
+            title="Access & Monetization Controls"
+            subtitle="Owner-only controls for Global Free Launch Mode, per-book Free/Paid access, pricing, and preview limits."
+          >
+            <AdminSettingsPage mode="monetization" />
+          </RequireTier>
+        }
+      />
+      <Route
         path="coupons"
         element={
           <RequireTier

@@ -39,6 +39,7 @@ export const SignInPage: React.FC = () => {
     completeRedirectIfPresent,
     deleteAccount,
     signOut,
+    freeLaunchMode,
   } = useStore();
 
   const returnTo = isSafeReturnPath(
@@ -55,7 +56,9 @@ export const SignInPage: React.FC = () => {
   const isVerifyActionRoute =
     location.pathname === '/auth/action' && actionMode === 'verifyEmail';
 
-  const [mode, setMode] = useState<EmailAuthMode>('signin');
+  const initialMode: EmailAuthMode =
+    actionMode === 'signup' ? 'signup' : actionMode === 'forgot' ? 'forgot' : 'signin';
+  const [mode, setMode] = useState<EmailAuthMode>(initialMode);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -596,8 +599,12 @@ export const SignInPage: React.FC = () => {
         ) : (
           <PaymentState
             state="sign_in"
-            title="Sign in"
-            description="Sign in with your Google account or email so your library, wishlist, and reading progress stay uniquely yours."
+            title={mode === 'signup' ? 'Create free account' : 'Sign in'}
+            description={
+              freeLaunchMode
+                ? 'Sign in or create a free account with Google or email to unlock all 27 illustrated pages and save your personal library and progress.'
+                : 'Sign in with your Google account or email so your library, wishlist, and reading progress stay uniquely yours.'
+            }
             metaNote={
               firebaseConfigured
                 ? undefined

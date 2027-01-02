@@ -1,4 +1,5 @@
-import { hasFirebaseServerConfig, getFirebaseServerConfig, jsonNoStore } from './_lib/firebaseAdmin.js';
+import { loadAccessPolicy, normalizeAccessPolicy } from './_lib/accessControl.js';
+import { hasFirebaseServerConfig, getFirebaseServerConfig, getFirebaseAdmin, jsonNoStore } from './_lib/firebaseAdmin.js';
 import {
   getRazorpayEnvConfig,
   isRazorpayConfigured,
@@ -12,6 +13,9 @@ export async function GET(_request: Request): Promise<Response> {
     const razorpayConfigured = isRazorpayConfigured();
     const webhookConfigured = isRazorpayWebhookConfigured();
     const rzpEnv = getRazorpayEnvConfig();
+    const policy = firebaseConfigured
+      ? await loadAccessPolicy(getFirebaseAdmin().db)
+      : normalizeAccessPolicy(null);
 
     return jsonNoStore(
       {
@@ -23,6 +27,11 @@ export async function GET(_request: Request): Promise<Response> {
         razorpayConfigured,
         webhookConfigured,
         razorpayMode: razorpayConfigured ? rzpEnv.mode : 'unconfigured',
+        freeLaunchMode: policy.freeLaunchMode,
+        freeLaunchSource: policy.freeLaunchSource,
+        requireRegistrationForFullRead: policy.requireRegistrationForFullRead,
+        freeAccessEndingNotice: policy.freeAccessEndingNotice,
+        paymentsActive: !policy.freeLaunchMode && razorpayConfigured,
         timestampIso: new Date().toISOString(),
       },
       200,

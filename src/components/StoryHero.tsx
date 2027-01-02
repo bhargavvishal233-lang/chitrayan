@@ -18,8 +18,17 @@ export const StoryHero: React.FC<StoryHeroProps> = ({
   eyebrowOverride,
   subtitleOverride,
 }) => {
-  const { isBookOwned, getReadingProgress } = useStore();
+  const {
+    isBookOwned,
+    isBookFreeToRead,
+    isBookInLibrary,
+    canReadBookNow,
+    getReadingProgress,
+  } = useStore();
   const owned = isBookOwned(book.slug);
+  const freeMode = isBookFreeToRead(book);
+  const inLibrary = isBookInLibrary(book.slug);
+  const canRead = canReadBookNow(book);
   const progress = getReadingProgress(book.slug);
   const priceLabel = book.pricePaise !== null ? formatInrFromPaise(book.pricePaise) : '';
   const heroSrc = book.heroImage ?? book.coverImage;
@@ -60,6 +69,11 @@ export const StoryHero: React.FC<StoryHeroProps> = ({
           />
 
           <div className="story-hero__titles">
+            {freeMode && (
+              <div className="story-hero__free-badge-wrap">
+                <span className="story-hero__free-badge">FREE TO READ</span>
+              </div>
+            )}
             <p className="edition-kicker">
               {eyebrowOverride?.trim() || `${book.collection} · Illustrated in Hindi`}
             </p>
@@ -73,7 +87,25 @@ export const StoryHero: React.FC<StoryHeroProps> = ({
           </div>
 
           <div className="story-hero__actions">
-            {owned ? (
+            {freeMode ? (
+              <InkButton
+                to={
+                  inLibrary
+                    ? `/read/${book.slug}?page=${Math.max(1, progress.lastPage)}`
+                    : canRead
+                      ? `/read/${book.slug}?page=1`
+                      : `/books/${book.slug}/preview?page=1`
+                }
+                variant="primary"
+                size="lg"
+              >
+                {inLibrary
+                  ? progress.lastPage > 1
+                    ? 'Continue Reading'
+                    : 'Start Reading'
+                  : 'Read for Free'}
+              </InkButton>
+            ) : owned ? (
               <InkButton
                 to={`/read/${book.slug}?page=${progress.lastPage}`}
                 variant="primary"

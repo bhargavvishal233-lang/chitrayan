@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { loadAccessPolicy, resolveReadAccessDecision } from '../_lib/accessControl.js';
 import {
   ASSET_FILE_PATTERN,
   getFirebaseAdmin,
   hasFirebaseServerConfig,
   ID_PATTERN,
-  isStaffRole,
   jsonNoStore,
   parseAppRole,
   SLUG_PATTERN,
@@ -67,23 +67,34 @@ export async function GET(request: Request): Promise<Response> {
     return jsonNoStore({ ok: false, code: 'BACKEND_NOT_CONFIGURED', message: 'Backend offline.' }, 503);
   }
 
-  // Re-verify live entitlement on asset fetch so refunds immediately invalidate signed links.
-  const [userSnap, entSnap] = await Promise.all([
-    admin.db.collection('users').doc(uid).get(),
-    admin.db.collection('users').doc(uid).collection('entitlements').doc(bookSlug).get(),
+  // Re-verify live entitlement or Free Launch Mode authorization on asset fetch.
+  const isGuest = uid === 'guest';
+  const [policy, bookSnap, userSnap, entSnap] = await Promise.all([
+    loadAccessPolicy(admin.db),
+    admin.db.collection('books').doc(bookSlug).get(),
+    isGuest ? Promise.resolve(null) : admin.db.collection('users').doc(uid).get(),
+    isGuest ? Promise.resolve(null) : admin.db.collection('users').doc(uid).collection('entitlements').doc(bookSlug).get(),
   ]);
 
-  const userData = userSnap.data();
+  const userData = userSnap?.data();
   if (userData?.disabled === true) {
     return jsonNoStore({ ok: false, code: 'ACCOUNT_DISABLED', message: 'Account disabled.' }, 403);
   }
 
-  const staffAccess = isStaffRole(parseAppRole(userData?.role));
-  const entData = entSnap.data();
-  const entitled = staffAccess || Boolean(entSnap.exists && entData?.status === 'active' && !entData?.revokedAt);
+  const role = isGuest ? 'reader' : parseAppRole(userData?.role);
+  const entData = entSnap?.data();
+  const hasPaidEntitlement = Boolean(entSnap?.exists && entData?.status === 'active' && !entData?.revokedAt);
 
-  if (!entitled) {
-    return jsonNoStore({ ok: false, code: 'ENTITLEMENT_REQUIRED', message: 'Purchase required.' }, 403);
+  const decision = resolveReadAccessDecision({
+    bookData: bookSnap.exists ? (bookSnap.data() as Record<string, unknown>) : null,
+    policy,
+    uid: isGuest ? null : uid,
+    role,
+    hasPaidEntitlement,
+  });
+
+  if (!decision.allowed) {
+    return jsonNoStore({ ok: false, code: decision.code || 'ENTITLEMENT_REQUIRED', message: 'Purchase required.' }, 403);
   }
 
   const rootDir = path.resolve(process.cwd(), 'server-assets', 'protected-books', bookSlug);

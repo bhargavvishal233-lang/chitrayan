@@ -9,11 +9,11 @@ import {
 import { AdminLayout } from '../../components/admin/AdminLayout';
 
 interface AdminSettingsPageProps {
-  mode?: 'settings' | 'audit-logs';
+  mode?: 'settings' | 'monetization' | 'audit-logs';
 }
 
 export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'settings' }) => {
-  const { withAdminAuth, userId, accountRole, showToast } = useStore();
+  const { withAdminAuth, userId, accountRole, showToast, refreshBackendHealth, refreshSiteContent, refreshCatalogue } = useStore();
   const [loading, setLoading] = useState(true);
 
   const [settingsInfo, setSettingsInfo] = useState<{
@@ -22,7 +22,24 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
     ownerSetupCommand: string;
     staffAccounts: Array<Record<string, unknown>>;
     settings: Record<string, unknown>;
-    razorpayStatus: { configured: boolean; webhookConfigured: boolean; mode: string };
+    books?: Array<{
+      slug: string;
+      title: string;
+      hindiTitle: string | null;
+      availability: 'available' | 'coming_soon';
+      published: boolean;
+      accessMode: 'default' | 'free' | 'paid';
+      effectivelyFree: boolean;
+      pricePaise: number | null;
+      samplePageCount: number;
+      totalPages: number;
+    }>;
+    razorpayStatus: {
+      configured: boolean;
+      webhookConfigured: boolean;
+      mode: string;
+      paymentsActive?: boolean;
+    };
     securityPosture?: {
       tokenRevocationCheck: boolean;
       recentAuthMaxAgeSeconds: number;
@@ -35,6 +52,13 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
   const [storeName, setStoreName] = useState('Chitrayan · चित्रायन');
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [allowRegistrations, setAllowRegistrations] = useState(true);
+  const [freeLaunchMode, setFreeLaunchMode] = useState(false);
+  const [requireRegistration, setRequireRegistration] = useState(true);
+  const [freeEndingNotice, setFreeEndingNotice] = useState('');
+  const [bookDraftEdits, setBookDraftEdits] = useState<
+    Record<string, { accessMode: 'default' | 'free' | 'paid'; priceInr: string; samplePageCount: string }>
+  >({});
+  const [savingBookSlug, setSavingBookSlug] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [logs, setLogs] = useState<Array<Record<string, unknown>>>([]);
@@ -66,6 +90,25 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
       setStoreName(String(res.settings.storeName || 'Chitrayan · चित्रायन'));
       setMaintenanceMode(Boolean(res.settings.maintenanceMode));
       setAllowRegistrations(res.settings.allowNewRegistrations !== false);
+      setFreeLaunchMode(Boolean(res.settings.freeLaunchMode));
+      setRequireRegistration(res.settings.requireRegistrationForFullRead !== false);
+      setFreeEndingNotice(
+        typeof res.settings.freeAccessEndingNotice === 'string'
+          ? res.settings.freeAccessEndingNotice
+          : '',
+      );
+      const nextDrafts: Record<
+        string,
+        { accessMode: 'default' | 'free' | 'paid'; priceInr: string; samplePageCount: string }
+      > = {};
+      for (const b of res.books || []) {
+        nextDrafts[b.slug] = {
+          accessMode: b.accessMode,
+          priceInr: typeof b.pricePaise === 'number' ? String(Math.round(b.pricePaise / 100)) : '49',
+          samplePageCount: String(b.samplePageCount ?? 3),
+        };
+      }
+      setBookDraftEdits(nextDrafts);
     } else {
       showToast(res.message);
     }
@@ -174,6 +217,9 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
         storeName,
         maintenanceMode,
         allowNewRegistrations: allowRegistrations,
+        freeLaunchMode,
+        requireRegistrationForFullRead: requireRegistration,
+        freeAccessEndingNotice: freeEndingNotice.trim() || null,
       }),
     );
     setSaving(false);
@@ -181,8 +227,33 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
       showToast(res.message);
       return;
     }
-    showToast('Store & security settings saved.');
-    await load();
+    showToast('Access, monetization & security settings saved to Firestore.');
+    await Promise.all([load(), refreshBackendHealth(), refreshSiteContent()]);
+  };
+
+  const handleSaveBookMonetization = async (slug: string) => {
+    const draft = bookDraftEdits[slug];
+    if (!draft) return;
+    const parsedPrice = Number(draft.priceInr);
+    const pricePaise =
+      Number.isFinite(parsedPrice) && parsedPrice > 0 ? Math.round(parsedPrice * 100) : null;
+    setSavingBookSlug(slug);
+    const res = await withAdminAuth((t) =>
+      adminSaveSettings(t, {
+        action: 'update_book_monetization',
+        bookSlug: slug,
+        accessMode: draft.accessMode,
+        pricePaise,
+        samplePageCount: Number(draft.samplePageCount),
+      }),
+    );
+    setSavingBookSlug(null);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    showToast(`Updated access & pricing settings for "${slug}".`);
+    await Promise.all([load(), refreshCatalogue()]);
   };
 
   if (mode === 'audit-logs') {
@@ -290,16 +361,249 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({ mode = 'se
     );
   }
 
+  const renderMonetizationPanel = () => (
+    <>
+      <form className="admin-panel" onSubmit={handleSave}>
+        <h3>Access &amp; Monetization Controls (Owner Only)</h3>
+        <p className="admin-page-sub">
+          Server-enforced Free Launch Mode, registration rules, payment gateway state, and
+          advance transition notices. Every change requires verified Owner privileges and is
+          written to immutable audit logs.
+        </p>
+
+        <div className="admin-kpi-grid" style={{ marginBottom: '12px' }}>
+          <div className="admin-kpi-card">
+            <span className="admin-kpi-card__label">Global Free Launch Mode</span>
+            <span className="admin-kpi-card__value">
+              {freeLaunchMode ? 'ENABLED' : 'OFF (Paid Mode)'}
+            </span>
+            <span className="admin-kpi-card__hint">
+              Source: {String(settingsInfo?.settings.freeLaunchSource || 'default_restricted')}
+            </span>
+          </div>
+          <div className="admin-kpi-card">
+            <span className="admin-kpi-card__label">Registration Gate</span>
+            <span className="admin-kpi-card__value">
+              {requireRegistration ? 'Required after p.3' : 'Open Guest Read'}
+            </span>
+            <span className="admin-kpi-card__hint">Protects full 27-page story access</span>
+          </div>
+          <div className="admin-kpi-card">
+            <span className="admin-kpi-card__label">Payment Gateway (Razorpay)</span>
+            <span className="admin-kpi-card__value">
+              {freeLaunchMode
+                ? 'Paused (Free Mode)'
+                : settingsInfo?.razorpayStatus.configured
+                  ? `Active (${settingsInfo.razorpayStatus.mode})`
+                  : 'Unconfigured'}
+            </span>
+            <span className="admin-kpi-card__hint">
+              Keys preserved:{' '}
+              {settingsInfo?.razorpayStatus.configured ? 'Configured' : 'Awaiting credentials'} ·
+              Webhook: {settingsInfo?.razorpayStatus.webhookConfigured ? 'Set' : 'Unset'}
+            </span>
+          </div>
+        </div>
+
+        <div className="admin-form-inputs">
+          <div className="admin-input-group">
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <input
+                type="checkbox"
+                checked={freeLaunchMode}
+                disabled={accountRole !== 'owner'}
+                onChange={(e) => setFreeLaunchMode(e.target.checked)}
+              />
+              <span>Enable Global Free Launch Mode (All published books free)</span>
+            </label>
+          </div>
+          <div className="admin-input-group">
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <input
+                type="checkbox"
+                checked={requireRegistration}
+                disabled={accountRole !== 'owner'}
+                onChange={(e) => setRequireRegistration(e.target.checked)}
+              />
+              <span>Require Free Registration after 3 Sample Pages</span>
+            </label>
+          </div>
+          <div className="admin-input-group admin-input-group--full">
+            <label htmlFor="mon-notice">
+              Advance Notice Before Monetization Resumes (Optional)
+            </label>
+            <input
+              id="mon-notice"
+              value={freeEndingNotice}
+              disabled={accountRole !== 'owner'}
+              placeholder="e.g., Free Launch reading ends next Sunday — save stories or unlock anytime."
+              onChange={(e) => setFreeEndingNotice(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div style={{ marginTop: '10px' }}>
+          <button
+            type="submit"
+            className="admin-btn admin-btn--primary"
+            disabled={saving || accountRole !== 'owner'}
+          >
+            {accountRole !== 'owner'
+              ? 'Owner Role Required'
+              : saving
+                ? 'Saving Access Policy…'
+                : 'Save Access & Monetization Policy'}
+          </button>
+        </div>
+      </form>
+
+      <section className="admin-panel">
+        <h3>Per-Book Free / Paid, Pricing &amp; Preview Configuration</h3>
+        <p className="admin-page-sub">
+          Configure individual books to remain free even after Global Free Launch Mode ends,
+          adjust INR prices, and set free preview page limits.
+        </p>
+        <div className="admin-grid-table-wrap">
+          <table className="admin-grid-table">
+            <thead>
+              <tr>
+                <th>Book</th>
+                <th>Effective Status</th>
+                <th>Book Free / Paid</th>
+                <th>Price (INR ₹)</th>
+                <th>Free Preview Pages</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(settingsInfo?.books || []).map((b) => {
+                const draft = bookDraftEdits[b.slug] || {
+                  accessMode: b.accessMode,
+                  priceInr: typeof b.pricePaise === 'number' ? String(Math.round(b.pricePaise / 100)) : '49',
+                  samplePageCount: String(b.samplePageCount ?? 3),
+                };
+                return (
+                  <tr key={b.slug}>
+                    <td>
+                      <strong>{b.title}</strong>
+                      <div>
+                        <code>{b.slug}</code> · {b.totalPages}p
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className={`adm-status ${
+                          b.availability !== 'available'
+                            ? 'adm-status--draft'
+                            : b.effectivelyFree
+                              ? 'adm-status--ok'
+                              : 'adm-status--paid'
+                        }`}
+                      >
+                        {b.availability !== 'available'
+                          ? 'Coming soon'
+                          : b.effectivelyFree
+                            ? 'FREE TO READ'
+                            : `Paid ₹${Math.round((b.pricePaise || 4900) / 100)}`}
+                      </span>
+                    </td>
+                    <td>
+                      <select
+                        aria-label={`Access mode for ${b.title}`}
+                        value={draft.accessMode}
+                        disabled={accountRole !== 'owner'}
+                        onChange={(e) =>
+                          setBookDraftEdits((prev) => ({
+                            ...prev,
+                            [b.slug]: {
+                              ...draft,
+                              accessMode: e.target.value as 'default' | 'free' | 'paid',
+                            },
+                          }))
+                        }
+                      >
+                        <option value="default">Follow Global Flag</option>
+                        <option value="free">Always Free</option>
+                        <option value="paid">Paid</option>
+                      </select>
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        aria-label={`Price INR for ${b.title}`}
+                        value={draft.priceInr}
+                        disabled={accountRole !== 'owner'}
+                        style={{ width: '90px' }}
+                        onChange={(e) =>
+                          setBookDraftEdits((prev) => ({
+                            ...prev,
+                            [b.slug]: { ...draft, priceInr: e.target.value },
+                          }))
+                        }
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        min={0}
+                        max={b.totalPages || 27}
+                        aria-label={`Preview pages for ${b.title}`}
+                        value={draft.samplePageCount}
+                        disabled={accountRole !== 'owner'}
+                        style={{ width: '76px' }}
+                        onChange={(e) =>
+                          setBookDraftEdits((prev) => ({
+                            ...prev,
+                            [b.slug]: { ...draft, samplePageCount: e.target.value },
+                          }))
+                        }
+                      />
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="admin-mini-btn"
+                        disabled={accountRole !== 'owner' || savingBookSlug === b.slug}
+                        onClick={() => void handleSaveBookMonetization(b.slug)}
+                      >
+                        {savingBookSlug === b.slug ? 'Saving…' : 'Save Book'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  );
+
+  if (mode === 'monetization') {
+    return (
+      <AdminLayout
+        title="Access & Monetization Controls"
+        subtitle="Owner-only controls for Global Free Launch Mode, per-book pricing, preview pages, registration rules, and Razorpay readiness."
+        requiredMinRole="owner"
+      >
+        {loading ? <div className="admin-skeleton" /> : renderMonetizationPanel()}
+      </AdminLayout>
+    );
+  }
+
   return (
     <AdminLayout
       title="Settings, Security & Owner Setup"
-      subtitle="Verified Owner bootstrap procedure, role permissions overview, Firebase Spark safety, and Razorpay readiness."
+      subtitle="Verified Owner bootstrap procedure, role permissions overview, Firebase Spark safety, Access & Monetization, and Razorpay readiness."
       requiredMinRole="admin"
     >
       {loading ? (
         <div className="admin-skeleton" />
       ) : (
         <>
+          {renderMonetizationPanel()}
           <section className="admin-panel">
             <h3>One-Time Verified Owner Setup</h3>
             <p className="admin-page-sub">

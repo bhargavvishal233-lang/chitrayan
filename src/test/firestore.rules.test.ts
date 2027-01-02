@@ -429,4 +429,120 @@ describeWithEmulator('Firestore Security Rules (Firebase Emulator Suite)', () =>
     await assertSucceeds(getDoc(doc(dbAdmin, 'auditLogs', 'log-1')));
     await assertSucceeds(getDoc(doc(dbOwner, 'auditLogs', 'log-1')));
   });
+
+  it('supports Free Launch Mode readingProgress/bookmarks and isolates private library records without paid entitlements', async () => {
+    const dbUserB = testEnv.authenticatedContext(UID_B, { email_verified: true }).firestore();
+    const dbUserA = testEnv.authenticatedContext(UID_A, { email_verified: true }).firestore();
+    const dbAdmin = testEnv.authenticatedContext(UID_ADMIN, { email_verified: true }).firestore();
+    const dbAnon = testEnv.unauthenticatedContext().firestore();
+    const now = new Date().toISOString();
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'siteContent', 'settings'), { freeLaunchMode: true });
+      await setDoc(doc(db, 'books', 'samudra-ke-us-paar'), {
+        id: 'samudra-ke-us-paar',
+        slug: 'samudra-ke-us-paar',
+        title: 'Samudra Ke Us Paar',
+        published: true,
+        availability: 'available',
+        accessMode: 'paid',
+        totalPages: 27,
+      });
+      await setDoc(doc(db, 'books', 'free-gift-story'), {
+        id: 'free-gift-story',
+        slug: 'free-gift-story',
+        title: 'Free Gift Story',
+        published: true,
+        availability: 'available',
+        accessMode: 'free',
+        totalPages: 10,
+      });
+      await setDoc(doc(db, 'books', 'draft-secret'), {
+        id: 'draft-secret',
+        slug: 'draft-secret',
+        title: 'Draft Secret',
+        published: false,
+        availability: 'available',
+        accessMode: 'free',
+        totalPages: 10,
+      });
+      await setDoc(doc(db, 'users', UID_B, 'library', 'samudra-ke-us-paar'), {
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        accessType: 'free_launch',
+        addedAt: now,
+      });
+    });
+
+    // library collection is readable by owner + admin, strictly client write-denied
+    await assertSucceeds(getDoc(doc(dbUserB, 'users', UID_B, 'library', 'samudra-ke-us-paar')));
+    await assertSucceeds(getDoc(doc(dbAdmin, 'users', UID_B, 'library', 'samudra-ke-us-paar')));
+    await assertFails(getDoc(doc(dbUserA, 'users', UID_B, 'library', 'samudra-ke-us-paar')));
+    await assertFails(getDoc(doc(dbAnon, 'users', UID_B, 'library', 'samudra-ke-us-paar')));
+    await assertFails(
+      setDoc(doc(dbUserB, 'users', UID_B, 'library', 'samudra-ke-us-paar'), {
+        bookId: 'samudra-ke-us-paar',
+        accessType: 'free_launch',
+      }),
+    );
+
+    // During Free Launch Mode, UID_B (no paid entitlement) can save own readingProgress + bookmarks on published available books
+    await assertSucceeds(
+      setDoc(doc(dbUserB, 'users', UID_B, 'readingProgress', 'samudra-ke-us-paar'), {
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        lastPage: 12,
+        maxPageReached: 12,
+        readingSeconds: 45,
+        sessionsCount: 1,
+        lastReadDate: '2027-01-01',
+        totalPages: 27,
+        updatedAt: now,
+      }),
+    );
+    await assertSucceeds(
+      setDoc(doc(dbUserB, 'users', UID_B, 'bookmarks', 'samudra-ke-us-paar_12'), {
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        pageNumber: 12,
+        createdAt: now,
+      }),
+    );
+
+    // Unpublished drafts & protectedBooks remain inaccessible even when Free Launch Mode is enabled
+    await assertFails(
+      setDoc(doc(dbUserB, 'users', UID_B, 'readingProgress', 'draft-secret'), {
+        bookId: 'draft-secret',
+        bookSlug: 'draft-secret',
+        lastPage: 2,
+        totalPages: 10,
+        updatedAt: now,
+      }),
+    );
+    await assertFails(getDoc(doc(dbUserB, 'protectedBooks', 'samudra-ke-us-paar', 'pages', 'page-07')));
+
+    // Disable Free Launch Mode -> paid book denies UID_B without entitlement, while individual free book stays writable
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'siteContent', 'settings'), { freeLaunchMode: false });
+    });
+    await assertFails(
+      setDoc(doc(dbUserB, 'users', UID_B, 'readingProgress', 'samudra-ke-us-paar'), {
+        bookId: 'samudra-ke-us-paar',
+        bookSlug: 'samudra-ke-us-paar',
+        lastPage: 14,
+        totalPages: 27,
+        updatedAt: now,
+      }),
+    );
+    await assertSucceeds(
+      setDoc(doc(dbUserB, 'users', UID_B, 'readingProgress', 'free-gift-story'), {
+        bookId: 'free-gift-story',
+        bookSlug: 'free-gift-story',
+        lastPage: 4,
+        totalPages: 10,
+        updatedAt: now,
+      }),
+    );
+  });
 });

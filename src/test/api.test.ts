@@ -148,9 +148,20 @@ function applyFieldTransforms(
 function makeDocRef(docPath: string) {
   const parts = docPath.split('/');
   const id = parts[parts.length - 1];
+  const parentPath = parts.slice(0, -1).join('/');
+  const grandParentPath = parts.slice(0, -2).join('/');
   return {
     id,
     path: docPath,
+    parent: parentPath
+      ? {
+          id: parts[parts.length - 2],
+          path: parentPath,
+          parent: grandParentPath
+            ? { id: parts[parts.length - 3], path: grandParentPath }
+            : null,
+        }
+      : null,
     collection(sub: string) {
       return makeCollectionRef(`${docPath}/${sub}`);
     },
@@ -388,7 +399,7 @@ import { POST as sessionPost } from '../../api/auth/session.js';
 import { POST as deleteAccountPost } from '../../api/account/delete.js';
 import { POST as checkoutDispatchPost } from '../../api/checkout.js';
 import { POST as webhookPost } from '../../api/webhooks/razorpay.js';
-import { GET as readerPagesGet } from '../../api/reader/pages.js';
+import { GET as readerPagesGet, POST as readerPagesPost } from '../../api/reader/pages.js';
 import { GET as readerAssetGet } from '../../api/reader/asset.js';
 import { GET as storeGet, POST as storePost } from '../../api/store.js';
 import {
@@ -416,6 +427,7 @@ function setTestEnv() {
   process.env.RAZORPAY_KEY_ID = 'rzp_test_chitrayan123';
   process.env.RAZORPAY_KEY_SECRET = 'rzp_secret_test_only';
   process.env.RAZORPAY_WEBHOOK_SECRET = 'rzp_webhook_secret_test_only';
+  delete process.env.FREE_LAUNCH_MODE;
   delete process.env.RAZORPAY_ALLOW_LIVE;
 }
 
@@ -1344,5 +1356,170 @@ describe('Firebase + Vercel API Security, Checkout, Webhooks, Protected Assets &
     expect(rollbackRes.status).toBe(200);
     expect(storeMap.get('books/samudra-ke-us-paar')?.data.totalPages).toBe(10);
     expect(storeMap.get(`users/${USER_A_UID}/readingProgress/samudra-ke-us-paar`)?.data.lastPage).toBe(9);
+  });
+
+  it('enforces Free Launch Mode access, blocks payments, isolates UID progress/library, restricts Owner toggles, restores Paid Mode cleanly, and computes real Reader Analytics', async () => {
+    // 0. Default when FREE_LAUNCH_MODE is unset -> restricted (false)
+    const defaultHealth = await healthGet(new Request('http://localhost/api/health'));
+    expect((await defaultHealth.json()).freeLaunchMode).toBe(false);
+
+    const lockedRes = await readerPagesGet(
+      new Request('http://localhost/api/reader/pages?slug=samudra-ke-us-paar', {
+        headers: { Authorization: 'Bearer token-user-b' },
+      }),
+    );
+    expect(lockedRes.status).toBe(403);
+
+    // 1. Enable FREE_LAUNCH_MODE=true
+    process.env.FREE_LAUNCH_MODE = 'true';
+    const launchHealth = await healthGet(new Request('http://localhost/api/health'));
+    const launchHealthJson = await launchHealth.json();
+    expect(launchHealthJson.freeLaunchMode).toBe(true);
+    expect(launchHealthJson.paymentsActive).toBe(false);
+
+    // Payment & coupon previews blocked with 409; zero Razorpay orders created
+    const blockedOrder = await createOrderPost(
+      new Request('http://localhost/api/checkout/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-b' },
+        body: JSON.stringify({ bookSlug: 'samudra-ke-us-paar' }),
+      }),
+    );
+    expect(blockedOrder.status).toBe(409);
+    expect((await blockedOrder.json()).code).toBe('FREE_LAUNCH_MODE_ACTIVE');
+    expect(rzpOrdersCreated.length).toBe(0);
+
+    // Guest cannot fetch full reader pages while registration requirement defaults true
+    const guestBlocked = await readerPagesGet(
+      new Request('http://localhost/api/reader/pages?slug=samudra-ke-us-paar'),
+    );
+    expect(guestBlocked.status).toBe(401);
+
+    // Signed-in User B reads all pages freely, populates library (NOT paid entitlements/orders)
+    const freeReadB = await readerPagesGet(
+      new Request('http://localhost/api/reader/pages?slug=samudra-ke-us-paar', {
+        headers: { Authorization: 'Bearer token-user-b' },
+      }),
+    );
+    expect(freeReadB.status).toBe(200);
+    const freeReadBJson = await freeReadB.json();
+    expect(freeReadBJson.isFreeAccess).toBe(true);
+    expect(storeMap.has(`users/${USER_B_UID}/library/samudra-ke-us-paar`)).toBe(true);
+    expect(storeMap.has(`users/${USER_B_UID}/entitlements/samudra-ke-us-paar`)).toBe(false);
+
+    // Server progress & bookmark persistence stay isolated per UID
+    const progRes = await readerPagesPost(
+      new Request('http://localhost/api/reader/pages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-b' },
+        body: JSON.stringify({
+          action: 'progress',
+          bookSlug: 'samudra-ke-us-paar',
+          pageNumber: 7,
+          addReadingSeconds: 65,
+        }),
+      }),
+    );
+    expect(progRes.status).toBe(200);
+    expect(storeMap.get(`users/${USER_B_UID}/readingProgress/samudra-ke-us-paar`)?.data.maxPageReached).toBe(7);
+    expect(storeMap.has(`users/${USER_A_UID}/readingProgress/samudra-ke-us-paar`)).toBe(false);
+
+    // Non-owner Admin cannot flip Free Launch settings or per-book monetization
+    const adminAttempt = await adminDispatchPost(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({ freeLaunchMode: false }),
+      }),
+    );
+    expect(adminAttempt.status).toBe(403);
+
+    // Owner toggles requireRegistrationForFullRead=false -> guest can read + load signed asset
+    const ownerGuestRes = await adminDispatchPost(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({
+          freeLaunchMode: true,
+          requireRegistrationForFullRead: false,
+          freeAccessEndingNotice: 'Free launch week ends Sunday night.',
+        }),
+      }),
+    );
+    expect(ownerGuestRes.status).toBe(200);
+
+    const guestAllowed = await readerPagesGet(
+      new Request('http://localhost/api/reader/pages?slug=samudra-ke-us-paar'),
+    );
+    expect(guestAllowed.status).toBe(200);
+    const guestPagesJson = await guestAllowed.json();
+    const guestProtectedPage = guestPagesJson.pages.find((p: { image?: string }) =>
+      String(p.image || '').startsWith('/api/reader/asset'),
+    );
+    expect(guestProtectedPage).toBeTruthy();
+    const assetRes = await readerAssetGet(new Request(`http://localhost${guestProtectedPage.image}`));
+    expect(assetRes.status).toBe(200);
+
+    // Owner seeds a genuine paid entitlement for User A, switches Free Launch Mode OFF, and keeps second book free
+    storeMap.set(`users/${USER_A_UID}/entitlements/samudra-ke-us-paar`, {
+      data: { bookId: 'samudra-ke-us-paar', bookSlug: 'samudra-ke-us-paar', status: 'active', orderId: 'ord-paid-a' },
+    });
+    const ownerPaidRes = await adminDispatchPost(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-owner' },
+        body: JSON.stringify({
+          freeLaunchMode: false,
+          requireRegistrationForFullRead: true,
+        }),
+      }),
+    );
+    expect(ownerPaidRes.status).toBe(200);
+
+    // Previous guest signed asset link immediately stops working once Free Launch Mode is turned off
+    const assetRevokedAfterLaunch = await readerAssetGet(
+      new Request(`http://localhost${guestProtectedPage.image}`),
+    );
+    expect(assetRevokedAfterLaunch.status).toBe(403);
+
+    // Non-entitled User B now loses access (403) while genuine buyer User A keeps full access (200)
+    const userBAfterEnd = await readerPagesGet(
+      new Request('http://localhost/api/reader/pages?slug=samudra-ke-us-paar', {
+        headers: { Authorization: 'Bearer token-user-b' },
+      }),
+    );
+    expect(userBAfterEnd.status).toBe(403);
+
+    const userAAfterEnd = await readerPagesGet(
+      new Request('http://localhost/api/reader/pages?slug=samudra-ke-us-paar', {
+        headers: { Authorization: 'Bearer token-user-a' },
+      }),
+    );
+    expect(userAAfterEnd.status).toBe(200);
+
+    // Admin overview returns real Reader Analytics metrics (DAU, MAU, duration, drop-off, popular stories)
+    await sessionPost(
+      new Request('http://localhost/api/auth/session', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token-user-b' },
+      }),
+    );
+    await storePost(
+      new Request('http://localhost/api/store/analytics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventType: 'guest_registration', bookSlug: 'samudra-ke-us-paar' }),
+      }),
+    );
+    const overviewRes = await adminOverviewGet(
+      new Request('http://localhost/api/admin/overview', {
+        headers: { Authorization: 'Bearer token-owner' },
+      }),
+    );
+    expect(overviewRes.status).toBe(200);
+    const overviewJson = await overviewRes.json();
+    expect(overviewJson.stats.dailyActiveReaders).toBeGreaterThanOrEqual(1);
+    expect(overviewJson.stats.avgReadingDurationSeconds).toBe(65);
+    expect(overviewJson.readingAnalytics[0].pageDropOff.length).toBeGreaterThanOrEqual(1);
   });
 });

@@ -35,6 +35,7 @@ const ADMIN_NAV: NavEntry[] = [
   { to: '/admin/content', label: 'Website Content', icon: '✦', minRole: 'content_editor' },
   { to: '/admin/reviews', label: 'Reviews', icon: '★', minRole: 'content_editor' },
   { to: '/admin/analytics', label: 'Analytics', icon: '◔', minRole: 'content_editor' },
+  { to: '/admin/monetization', label: 'Access & Monetization', icon: '✦', minRole: 'owner' },
   { to: '/admin/users', label: 'Customers & Roles', icon: '👤', minRole: 'admin' },
   { to: '/admin/orders', label: 'Orders', icon: '🧾', minRole: 'admin' },
   { to: '/admin/payments', label: 'Payments', icon: '₹', minRole: 'admin' },

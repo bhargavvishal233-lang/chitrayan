@@ -320,6 +320,22 @@ export async function POST(request: Request): Promise<Response> {
 
   const bookRef = admin.db.collection('books').doc(slug);
   const existing = (await bookRef.get()).data() ?? {};
+  const nextAccessMode =
+    body.accessMode === 'free' || body.accessMode === 'paid' || body.accessMode === 'default'
+      ? body.accessMode
+      : existing.accessMode ?? 'default';
+
+  if (
+    body.accessMode !== undefined &&
+    nextAccessMode !== (existing.accessMode ?? 'default') &&
+    authRes.ctx.role !== 'owner'
+  ) {
+    return jsonNoStore(
+      { ok: false, code: 'OWNER_ROLE_REQUIRED', message: 'Only the Owner can change Free/Paid access mode.' },
+      403,
+    );
+  }
+
   const nextStatus =
     body.status === 'archived'
       ? 'archived'
@@ -366,6 +382,7 @@ export async function POST(request: Request): Promise<Response> {
       existing.checkoutFormatLabel ||
       'Hindi · Digital PDF',
     pricePaise,
+    accessMode: nextAccessMode,
     originalPricePaise:
       originalPricePaise && Number.isInteger(originalPricePaise) && originalPricePaise > 0
         ? originalPricePaise

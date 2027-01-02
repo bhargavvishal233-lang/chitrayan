@@ -68,8 +68,11 @@ export const CheckoutPage: React.FC = () => {
     readerEmail,
     firebaseConfigured,
     backendHealth,
+    freeLaunchMode,
     getBookBySlug,
     isBookOwned,
+    isBookFreeToRead,
+    canReadBookNow,
     getActivePendingOrderForBook,
     isProcessingCheckout,
     startCheckoutOrder,
@@ -101,15 +104,16 @@ export const CheckoutPage: React.FC = () => {
 
   const activePending = book ? getActivePendingOrderForBook(book.slug) : undefined;
   const alreadyOwned = book ? isBookOwned(book.slug) : false;
+  const freeMode = freeLaunchMode || (book ? isBookFreeToRead(book) : false);
 
   useEffect(() => {
-    if (book && book.availability === 'available') {
+    if (book && book.availability === 'available' && backendHealth.ok && !freeMode) {
       trackStoreAnalytics('checkout_start', book.slug);
     }
-    if (book && book.availability === 'available' && isSignedIn && alreadyOwned) {
+    if (book && book.availability === 'available' && isSignedIn && alreadyOwned && !freeMode) {
       showToast('You already own this eBook. Opening your library.');
     }
-  }, [book, isSignedIn, alreadyOwned, showToast]);
+  }, [book, backendHealth.ok, freeMode, isSignedIn, alreadyOwned, showToast]);
 
   if (!book) {
     return (
@@ -160,6 +164,33 @@ export const CheckoutPage: React.FC = () => {
             variant="bookshelf"
             title="Preparing checkout…"
             description="Checking your account session and ownership status."
+          />
+          <Footer />
+        </main>
+      </div>
+    );
+  }
+
+  if (freeMode) {
+    const canReadNow = canReadBookNow(book);
+    return (
+      <div className="checkout-page">
+        <SiteHeader mode="checkout" backTo={`/books/${book.slug}`} backLabel="Back to book" />
+        <main id="main-content" className="app-main container-sketch">
+          <EmptyState
+            variant="bookshelf"
+            title="This story is free to read"
+            description={
+              canReadNow
+                ? `"${book.title}" is available free right now. No payment is required.`
+                : `"${book.title}" is free to read during our launch window. Sign in free to continue past the sample pages.`
+            }
+            actionLabel={canReadNow ? 'Start Reading' : 'Sign in to Continue'}
+            actionTo={
+              canReadNow
+                ? `/read/${book.slug}?page=1`
+                : `/sign-in?returnTo=${encodeURIComponent(`/read/${book.slug}`)}`
+            }
           />
           <Footer />
         </main>

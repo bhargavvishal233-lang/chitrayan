@@ -42,3 +42,38 @@
   font-size: 1.55rem;
   color: var(--color-ink);
 }
+
+.price-badge--free {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 10px;
+  border: 1.5px solid #c96a1c;
+  background: linear-gradient(135deg, rgba(244, 180, 74, 0.24), rgba(213, 135, 40, 0.14));
+  color: #8f390e;
+  font-family: var(--font-latin);
+  font-weight: 700;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  box-shadow: 0 2px 6px rgba(143, 57, 14, 0.08);
+}
+
+.price-badge--pill.price-badge--free {
+  padding: 6px 13px;
+  font-size: 0.78rem;
+}
+
+.price-badge--inline.price-badge--free {
+  padding: 4px 11px;
+  font-size: 0.78rem;
+}
+
+.price-badge--large.price-badge--free {
+  padding: 7px 16px;
+  font-size: 0.9rem;
+}
+
+.price-badge__mark {
+  flex-shrink: 0;
+  color: #c96a1c;
+}

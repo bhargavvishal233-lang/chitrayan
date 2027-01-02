@@ -20,6 +20,11 @@ export const MyBooksPage: React.FC = () => {
     isSignedIn,
     ownedSlugs,
     wishlistSlugs,
+    orders,
+    freeLaunchMode,
+    canReadBookNow,
+    isBookOwned,
+    isBookFreeToRead,
     getBookBySlug,
     getReadingProgress,
     getProtectedDownloadUrl,
@@ -56,7 +61,7 @@ export const MyBooksPage: React.FC = () => {
 
   const ownedBooks = ownedSlugs
     .map((slug) => getBookBySlug(slug))
-    .filter((b): b is NonNullable<typeof b> => Boolean(b));
+    .filter((b): b is NonNullable<typeof b> => Boolean(b && canReadBookNow(b)));
 
   const recommendedFromWishlist = wishlistSlugs
     .filter((slug) => !ownedSlugs.includes(slug))
@@ -113,14 +118,16 @@ export const MyBooksPage: React.FC = () => {
               >
                 Library
               </Link>
-              <Link
-                to="/orders"
-                role="tab"
-                aria-selected="false"
-                className="my-books-tab"
-              >
-                Orders
-              </Link>
+              {(!freeLaunchMode || orders.length > 0) && (
+                <Link
+                  to="/orders"
+                  role="tab"
+                  aria-selected="false"
+                  className="my-books-tab"
+                >
+                  Orders
+                </Link>
+              )}
             </div>
             <span className="my-books-tabs__rule" aria-hidden="true" />
           </div>
@@ -139,11 +146,14 @@ export const MyBooksPage: React.FC = () => {
               <div className="my-books-shelves">
                 {ownedBooks.map((book) => {
                   const progress = getReadingProgress(book.slug);
+                  const isFreeRead = isBookFreeToRead(book) && !isBookOwned(book.slug);
                   return (
                     <LibraryRow
                       key={book.slug}
                       book={book}
                       currentPage={progress.lastPage}
+                      isFreeRead={isFreeRead}
+                      freeLaunchMode={freeLaunchMode}
                       onDownloadClick={() => {
                         void handleDownloadClick(book.slug);
                       }}

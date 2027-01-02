@@ -33,18 +33,21 @@ const COLLECTIONS = [
   },
 ];
 
-const HOW_IT_WORKS_STEPS = [
+const BASE_HOW_IT_WORKS_STEPS = [
   {
     id: 'preview',
     label: 'Preview',
     hint: 'Read pages 1–3 free before you decide',
+    freeHint: 'Read pages 1–3 free right away',
     image: '/art/step-preview.webp',
     alt: 'Open illustrated sketchbook showing landscape drawings',
   },
   {
     id: 'buy',
     label: 'Buy once',
+    freeLabel: 'Free account',
     hint: 'Unlock all 27 illustrated pages across 5 chapters',
+    freeHint: 'Sign in free to unlock all 27 illustrated pages across 5 chapters',
     image: '/art/step-buy.webp',
     alt: 'Engraved golden lotus coin',
   },
@@ -52,14 +55,24 @@ const HOW_IT_WORKS_STEPS = [
     id: 'read',
     label: 'Read anytime',
     hint: 'Save reading progress and bookmarks across views',
+    freeHint: 'Save reading progress and bookmarks across views',
     image: '/art/step-read.webp',
     alt: 'Ornamental lotus paper bookmark with a vermilion tassel',
   },
 ];
 
 export const HomePage: React.FC = () => {
-  const { isSignedIn, ownedSlugs, getReadingProgress, getBookBySlug, catalogue, siteContent } =
-    useStore();
+  const {
+    isSignedIn,
+    ownedSlugs,
+    getReadingProgress,
+    getBookBySlug,
+    catalogue,
+    siteContent,
+    freeLaunchMode,
+    freeAccessEndingNotice,
+    canReadBookNow,
+  } = useStore();
   const featuredBook =
     (siteContent.featuredBookSlug ? catalogue.find((b) => b.slug === siteContent.featuredBookSlug) : undefined) ??
     catalogue.find((b) => b.slug === FEATURED_BOOK.slug) ??
@@ -68,8 +81,14 @@ export const HomePage: React.FC = () => {
   const ownedBooks = isSignedIn
     ? ownedSlugs
         .map((slug) => getBookBySlug(slug))
-        .filter((b): b is NonNullable<typeof b> => Boolean(b))
+        .filter((b): b is NonNullable<typeof b> => Boolean(b && canReadBookNow(b)))
     : [];
+
+  const howItWorksSteps = BASE_HOW_IT_WORKS_STEPS.map((step) => ({
+    ...step,
+    displayLabel: freeLaunchMode && step.freeLabel ? step.freeLabel : step.label,
+    displayHint: freeLaunchMode ? step.freeHint : step.hint,
+  }));
 
   usePageMeta({
     title: 'Chitrayan · चित्रायन — Illustrated Hindi Storybooks',
@@ -82,27 +101,51 @@ export const HomePage: React.FC = () => {
       <SiteHeader />
 
       <main id="main-content" className="app-main app-main--with-mobile-nav">
-        {siteContent.announcementEnabled && siteContent.announcementText.trim() && (
-          <div className="home-announcement" role="region" aria-label="Announcement">
+        {freeLaunchMode ? (
+          <div
+            className="home-announcement home-announcement--free"
+            role="region"
+            aria-label="Free launch announcement"
+          >
             <div className="container-sketch home-announcement__inner">
-              <span>{siteContent.announcementText}</span>
-              {siteContent.announcementLink &&
-                (siteContent.announcementLink.startsWith('/') ? (
-                  <Link to={siteContent.announcementLink} className="home-announcement__link">
-                    Explore →
-                  </Link>
-                ) : /^https?:\/\//i.test(siteContent.announcementLink) ? (
-                  <a
-                    href={siteContent.announcementLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="home-announcement__link"
-                  >
-                    Learn more →
-                  </a>
-                ) : null)}
+              <span className="home-announcement__free-tag">FREE TO READ</span>
+              <span lang="hi" className="hindi-reading home-announcement__hindi">
+                चित्रायन की सभी कथाएँ अभी निःशुल्क पढ़ें।
+              </span>
+              {freeAccessEndingNotice && (
+                <span className="home-announcement__notice">
+                  · {freeAccessEndingNotice}
+                </span>
+              )}
+              <Link to="/explore" className="home-announcement__link">
+                Explore →
+              </Link>
             </div>
           </div>
+        ) : (
+          siteContent.announcementEnabled &&
+          siteContent.announcementText.trim() && (
+            <div className="home-announcement" role="region" aria-label="Announcement">
+              <div className="container-sketch home-announcement__inner">
+                <span>{siteContent.announcementText}</span>
+                {siteContent.announcementLink &&
+                  (siteContent.announcementLink.startsWith('/') ? (
+                    <Link to={siteContent.announcementLink} className="home-announcement__link">
+                      Explore →
+                    </Link>
+                  ) : /^https?:\/\//i.test(siteContent.announcementLink) ? (
+                    <a
+                      href={siteContent.announcementLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="home-announcement__link"
+                    >
+                      Learn more →
+                    </a>
+                  ) : null)}
+              </div>
+            </div>
+          )
         )}
 
         <StoryHero
@@ -122,10 +165,14 @@ export const HomePage: React.FC = () => {
               const isCompleted = safePage >= book.totalPages;
               const actionLabel =
                 safePage <= 1
-                  ? 'Start reading'
+                  ? freeLaunchMode
+                    ? 'Start Reading'
+                    : 'Start reading'
                   : isCompleted
                     ? 'Read again'
-                    : 'Resume reading';
+                    : freeLaunchMode
+                      ? 'Continue Reading'
+                      : 'Resume reading';
 
               return (
                 <PaperSurface
@@ -245,7 +292,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           <div className="home-how__grid">
-            {HOW_IT_WORKS_STEPS.map((step, idx) => (
+            {howItWorksSteps.map((step, idx) => (
               <React.Fragment key={step.id}>
                 <div className="home-how__step">
                   <img
@@ -254,10 +301,10 @@ export const HomePage: React.FC = () => {
                     loading="lazy"
                     className="home-how__img"
                   />
-                  <span className="home-how__pill">{step.label}</span>
-                  <p>{step.hint}</p>
+                  <span className="home-how__pill">{step.displayLabel}</span>
+                  <p>{step.displayHint}</p>
                 </div>
-                {idx < HOW_IT_WORKS_STEPS.length - 1 && (
+                {idx < howItWorksSteps.length - 1 && (
                   <span className="home-how__divider" aria-hidden="true" />
                 )}
               </React.Fragment>

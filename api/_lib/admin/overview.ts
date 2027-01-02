@@ -1,3 +1,4 @@
+import { loadAccessPolicy } from '../accessControl.js';
 import {
   enforceRateLimit,
   getFirebaseAdmin,
@@ -110,6 +111,7 @@ export async function GET(request: Request): Promise<Response> {
     wishlistCount,
     totalUsersCount,
     analyticsDailySnap,
+    policy,
   ] = await Promise.all([
     db.collection('books').get(),
     db.collection('orders').orderBy('createdAt', 'desc').limit(250).get(),
@@ -121,6 +123,7 @@ export async function GET(request: Request): Promise<Response> {
     safeCount(db.collectionGroup('wishlist')).catch(() => 0),
     safeCount(db.collection('users')).catch(() => 0),
     db.collection('analyticsDaily').orderBy('dayKey', 'desc').limit(90).get().catch(() => ({ docs: [] })),
+    loadAccessPolicy(db),
   ]);
 
   const books = booksSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Array<Record<string, unknown>>;
@@ -226,42 +229,92 @@ export async function GET(request: Request): Promise<Response> {
     }
   }
 
-  // Reader growth series (real user createdAt dates)
+  // Reader growth series & returning readers (real user createdAt + activity dates)
   const readerGrowthMap = new Map<string, number>();
+  let newRegistrationsCount = 0;
+  const multiDayReaderUids = new Set<string>();
+  const thirtyDaysAgoIso = new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10);
+
   for (const u of allUsers) {
-    const day = String(u.createdAt || '').slice(0, 10);
+    const uidKey = String(u.uid || u.id || '');
+    const createdStr = String(u.createdAt || '');
+    const day = createdStr.slice(0, 10);
+    if (Number(u.activeDaysCount || 0) > 1) {
+      multiDayReaderUids.add(uidKey);
+    } else if (day && typeof u.lastActiveDay === 'string' && u.lastActiveDay && u.lastActiveDay !== day) {
+      multiDayReaderUids.add(uidKey);
+    }
     if (!day) continue;
     const ms = Date.parse(day);
     if (Number.isFinite(ms) && ms >= range.startMs && ms <= range.endMs) {
       readerGrowthMap.set(day, (readerGrowthMap.get(day) ?? 0) + 1);
+      newRegistrationsCount += 1;
     }
   }
 
-  // Aggregate reading analytics across users/{uid}/readingProgress & bookmarks
+  // Aggregate real reading analytics across users/{uid}/readingProgress & bookmarks
   const progressByBookStats: Record<
     string,
-    { activeReaders: number; totalPageSum: number; completedCount: number; bookmarkCount: number }
+    {
+      activeReaders: number;
+      totalPageSum: number;
+      totalDurationSeconds: number;
+      durationReadersCount: number;
+      completedCount: number;
+      bookmarkCount: number;
+      maxPagesList: number[];
+    }
   > = {};
   const uniqueActiveReaderUids = new Set<string>();
+  const dailyActiveReaderUids = new Set<string>();
+  const monthlyActiveReaderUids = new Set<string>();
   let totalProgressRows = 0;
   let totalCompletedRows = 0;
+  let globalDurationSecondsSum = 0;
+  let globalDurationRowsCount = 0;
 
   for (const docSnap of progressSnap.docs) {
     const d = docSnap.data();
-    const bid = String(d.bookId || docSnap.id);
-    const parentUserUid = docSnap.ref?.parent?.parent?.id;
-    if (parentUserUid) uniqueActiveReaderUids.add(parentUserUid);
+    const bid = String(d.bookSlug || d.bookId || docSnap.id);
+    const parentUserUid = docSnap.ref?.parent?.parent?.id || '';
+    if (parentUserUid) {
+      uniqueActiveReaderUids.add(parentUserUid);
+      const readDay =
+        typeof d.lastReadDate === 'string' && d.lastReadDate
+          ? d.lastReadDate
+          : String(d.updatedAt || '').slice(0, 10);
+      if (readDay === todayKey) dailyActiveReaderUids.add(parentUserUid);
+      if (readDay && readDay >= thirtyDaysAgoIso) monthlyActiveReaderUids.add(parentUserUid);
+      if (Number(d.sessionsCount || 0) > 1) {
+        multiDayReaderUids.add(parentUserUid);
+      }
+    }
     totalProgressRows += 1;
 
     const stat = progressByBookStats[bid] ?? {
       activeReaders: 0,
       totalPageSum: 0,
+      totalDurationSeconds: 0,
+      durationReadersCount: 0,
       completedCount: 0,
       bookmarkCount: 0,
+      maxPagesList: [],
     };
     stat.activeReaders += 1;
-    stat.totalPageSum += Number(d.lastPage || 1);
-    if (d.completedAt || Number(d.lastPage || 0) >= Number(d.totalPages || 27)) {
+    const lastPage = Number(d.lastPage || 1);
+    const maxReached = Math.max(lastPage, Number(d.maxPageReached || lastPage));
+    stat.totalPageSum += lastPage;
+    stat.maxPagesList.push(maxReached);
+
+    const rSec = Number(d.readingSeconds || 0);
+    if (Number.isFinite(rSec) && rSec > 0) {
+      stat.totalDurationSeconds += rSec;
+      stat.durationReadersCount += 1;
+      globalDurationSecondsSum += rSec;
+      globalDurationRowsCount += 1;
+    }
+
+    if (d.completedAt || lastPage >= Number(d.totalPages || 27)) {
       stat.completedCount += 1;
       totalCompletedRows += 1;
     }
@@ -270,28 +323,22 @@ export async function GET(request: Request): Promise<Response> {
 
   for (const docSnap of bookmarksSnap.docs) {
     const d = docSnap.data();
-    const bid = String(d.bookId || '');
+    const bid = String(d.bookSlug || d.bookId || '');
     if (!bid) continue;
     const stat = progressByBookStats[bid] ?? {
       activeReaders: 0,
       totalPageSum: 0,
+      totalDurationSeconds: 0,
+      durationReadersCount: 0,
       completedCount: 0,
       bookmarkCount: 0,
+      maxPagesList: [],
     };
     stat.bookmarkCount += 1;
     progressByBookStats[bid] = stat;
   }
 
-  const readingAnalytics = Object.entries(progressByBookStats).map(([bookId, s]) => ({
-    bookId,
-    activeReaders: s.activeReaders,
-    averagePage: s.activeReaders > 0 ? Number((s.totalPageSum / s.activeReaders).toFixed(1)) : 0,
-    completedCount: s.completedCount,
-    completionRatePct: s.activeReaders > 0 ? Math.round((s.completedCount / s.activeReaders) * 100) : 0,
-    bookmarkCount: s.bookmarkCount,
-  }));
-
-  // Aggregate real funnel metrics from analyticsDaily
+  // Aggregate real funnel & per-book view metrics from analyticsDaily
   const funnelTotals = {
     bookViews: 0,
     previewStarts: 0,
@@ -300,7 +347,10 @@ export async function GET(request: Request): Promise<Response> {
     checkoutStarts: 0,
     purchases: 0,
     completedReaders: totalCompletedRows,
+    guestRegistrations: 0,
   };
+  const perBookFunnel: Record<string, { bookViews: number; previewStarts: number; wishlistAdds: number }> = {};
+
   for (const dDoc of analyticsDailySnap.docs) {
     const dData = dDoc.data() as Record<string, unknown>;
     const dayKey = String(dData.dayKey || dDoc.id);
@@ -315,7 +365,73 @@ export async function GET(request: Request): Promise<Response> {
     funnelTotals.wishlistAdds += Number(counts.wishlist_add || 0);
     funnelTotals.checkoutStarts += Number(counts.checkout_start || 0);
     funnelTotals.purchases += Number(counts.purchase_success || 0);
+    funnelTotals.guestRegistrations += Number(counts.guest_registration || 0);
+
+    const byBook = (dData.byBook as Record<string, Record<string, number>>) ?? {};
+    for (const [bSlug, bCounts] of Object.entries(byBook)) {
+      const acc = perBookFunnel[bSlug] ?? { bookViews: 0, previewStarts: 0, wishlistAdds: 0 };
+      acc.bookViews += Number(bCounts.book_view || 0);
+      acc.previewStarts += Number(bCounts.preview_start || 0);
+      acc.wishlistAdds += Number(bCounts.wishlist_add || 0);
+      perBookFunnel[bSlug] = acc;
+    }
   }
+
+  const booksMetaBySlug = new Map(books.map((b) => [String(b.slug || b.id), b]));
+
+  const readingAnalytics = books
+    .map((b) => {
+      const bid = String(b.slug || b.id);
+      const s = progressByBookStats[bid] ?? {
+        activeReaders: 0,
+        totalPageSum: 0,
+        totalDurationSeconds: 0,
+        durationReadersCount: 0,
+        completedCount: 0,
+        bookmarkCount: 0,
+        maxPagesList: [],
+      };
+      const bookTotalPages = Math.max(1, Number(b.totalPages || 27));
+      const fStats = perBookFunnel[bid] ?? { bookViews: 0, previewStarts: 0, wishlistAdds: 0 };
+
+      const pageDropOff = Array.from({ length: bookTotalPages }, (_, idx) => {
+        const pageNumber = idx + 1;
+        const readersReached = s.maxPagesList.filter((m) => m >= pageNumber).length;
+        const retentionPct = s.activeReaders > 0 ? Math.round((readersReached / s.activeReaders) * 100) : 0;
+        return {
+          pageNumber,
+          readersReached,
+          retentionPct,
+        };
+      });
+
+      return {
+        bookId: bid,
+        title: String(b.title || bid),
+        uniqueReaders: s.activeReaders,
+        activeReaders: s.activeReaders,
+        averagePage: s.activeReaders > 0 ? Number((s.totalPageSum / s.activeReaders).toFixed(1)) : 0,
+        avgDurationSeconds:
+          s.durationReadersCount > 0 ? Math.round(s.totalDurationSeconds / s.durationReadersCount) : 0,
+        completedCount: s.completedCount,
+        completionRatePct: s.activeReaders > 0 ? Math.round((s.completedCount / s.activeReaders) * 100) : 0,
+        bookmarkCount: s.bookmarkCount,
+        bookViews: fStats.bookViews,
+        previewStarts: fStats.previewStarts,
+        popularityScore: s.activeReaders * 5 + fStats.previewStarts * 2 + fStats.bookViews,
+        pageDropOff,
+      };
+    })
+    .sort((a, b) => b.popularityScore - a.popularityScore);
+
+  const avgReadingDurationSeconds =
+    globalDurationRowsCount > 0 ? Math.round(globalDurationSecondsSum / globalDurationRowsCount) : 0;
+
+  const previewBaseline = funnelTotals.previewStarts || funnelTotals.bookViews;
+  const convertedCount =
+    funnelTotals.guestRegistrations > 0 ? funnelTotals.guestRegistrations : newRegistrationsCount;
+  const guestToRegistrationRatePct =
+    previewBaseline > 0 ? Math.min(100, Math.round((convertedCount / previewBaseline) * 100)) : 0;
 
   // Weekly grouping from daily buckets
   const weeklyBuckets = new Map<string, { week: string; salesCount: number; revenuePaise: number }>();
@@ -342,11 +458,19 @@ export async function GET(request: Request): Promise<Response> {
     {
       ok: true,
       viewerRole: role,
+      freeLaunchMode: policy.freeLaunchMode,
       range,
       stats: {
         booksCount: books.length,
         publishedBooksCount,
         usersCount: Math.max(totalUsersCount, allUsers.length),
+        newRegistrationsCount,
+        dailyActiveReaders: dailyActiveReaderUids.size,
+        monthlyActiveReaders: monthlyActiveReaderUids.size,
+        returningReadersCount: multiDayReaderUids.size,
+        avgReadingDurationSeconds,
+        guestToRegistrationRatePct,
+        guestRegistrationsCount: funnelTotals.guestRegistrations,
         ordersCount: allOrders.length,
         paidOrdersCount,
         pendingOrdersCount,
@@ -363,6 +487,14 @@ export async function GET(request: Request): Promise<Response> {
         readingCompletionRatePct,
         totalBookmarksSaved: bookmarksSnap.size,
       },
+      popularStories: readingAnalytics.slice(0, 6).map((r) => ({
+        bookId: r.bookId,
+        title: booksMetaBySlug.get(r.bookId)?.title ? String(booksMetaBySlug.get(r.bookId)!.title) : r.title,
+        uniqueReaders: r.uniqueReaders,
+        completionRatePct: r.completionRatePct,
+        avgDurationSeconds: r.avgDurationSeconds,
+        bookViews: r.bookViews,
+      })),
       charts: {
         dailySales: Array.from(dailyBuckets.values()).sort((a, b) => a.day.localeCompare(b.day)),
         weeklySales: Array.from(weeklyBuckets.values()).sort((a, b) => a.week.localeCompare(b.week)),

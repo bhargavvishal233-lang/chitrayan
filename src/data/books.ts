@@ -28,6 +28,7 @@ export interface BookItem {
   checkoutFormatLabel: string;
   pricePaise: number | null;
   availability: BookAvailability;
+  accessMode?: 'default' | 'free' | 'paid';
   hindiDescription?: string;
   credit?: string;
   synopsis: string;

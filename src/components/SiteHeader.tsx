@@ -32,6 +32,8 @@ const AccountProfileMenu: React.FC<{ accountTo: string }> = ({ accountTo }) => {
     emailVerified,
     accountRole,
     isStaff,
+    freeLaunchMode,
+    orders,
     signOut,
   } = useStore();
 
@@ -137,14 +139,16 @@ const AccountProfileMenu: React.FC<{ accountTo: string }> = ({ accountTo }) => {
             >
               Wishlist
             </Link>
-            <Link
-              to="/orders"
-              role="menuitem"
-              className="account-dropdown__item"
-              onClick={() => setOpen(false)}
-            >
-              Orders &amp; Receipts
-            </Link>
+            {(!freeLaunchMode || orders.length > 0) && (
+              <Link
+                to="/orders"
+                role="menuitem"
+                className="account-dropdown__item"
+                onClick={() => setOpen(false)}
+              >
+                Orders &amp; Receipts
+              </Link>
+            )}
           </div>
 
           {canOpenAdminDashboard && (
@@ -185,7 +189,7 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
-  const { isSignedIn, isStaff, emailVerified } = useStore();
+  const { isSignedIn, isStaff, emailVerified, freeLaunchMode, orders } = useStore();
   const canOpenAdminDashboard = isSignedIn && isStaff && emailVerified;
   const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
   const accountTo =
@@ -311,7 +315,7 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
           </div>
           <div className="site-header__drawer-secondary">
             {canOpenAdminDashboard && <Link to="/admin">Admin Dashboard</Link>}
-            <Link to="/orders">Orders</Link>
+            {(!freeLaunchMode || orders.length > 0) && <Link to="/orders">Orders</Link>}
             <Link to="/help">Help</Link>
             <Link to="/contact">Contact</Link>
           </div>

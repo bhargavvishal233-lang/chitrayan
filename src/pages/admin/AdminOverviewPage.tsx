@@ -24,6 +24,8 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ mode = 'ov
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [selectedDropBook, setSelectedDropBook] = useState('samudra-ke-us-paar');
+
   const load = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true);
@@ -53,6 +55,19 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ mode = 'ov
   const booksTitleMap = new Map(
     (data?.books || []).map((b) => [String(b.slug || b.id), String(b.title || b.id)]),
   );
+
+  const formatDuration = (secs?: number) => {
+    const s = Math.max(0, Math.round(secs || 0));
+    if (s < 60) return `${s}s`;
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${mins}m ${rem}s`;
+  };
+
+  const dropBookStats =
+    (data?.readingAnalytics || []).find((r) => r.bookId === selectedDropBook) ||
+    data?.readingAnalytics?.[0] ||
+    null;
 
   const dateFilterControls = (
     <div className="admin-chip-row" role="group" aria-label="Analytics date filter">
@@ -184,6 +199,143 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ mode = 'ov
               <span className="admin-kpi-card__label">Completion Rate</span>
               <span className="admin-kpi-card__value">{stats.readingCompletionRatePct ?? 0}%</span>
               <span className="admin-kpi-card__hint">Readers reaching final page</span>
+            </div>
+          </section>
+
+          <section className="admin-panel" aria-label="Reader Analytics">
+            <div className="admin-chart-head">
+              <h3>
+                Reader Engagement &amp; Growth Analytics{' '}
+                {data.freeLaunchMode ? (
+                  <span className="adm-status adm-status--ok" style={{ marginLeft: '8px' }}>
+                    FREE LAUNCH MODE ACTIVE
+                  </span>
+                ) : null}
+              </h3>
+              <span className="admin-page-sub">
+                Computed directly from Firestore user sessions, progress docs, and deduplicated daily counters.
+              </span>
+            </div>
+
+            <div className="admin-kpi-grid">
+              <div className="admin-kpi-card">
+                <span className="admin-kpi-card__label">Daily Active Readers (DAU)</span>
+                <span className="admin-kpi-card__value">{stats.dailyActiveReaders ?? 0}</span>
+                <span className="admin-kpi-card__hint">Active readers today (UTC)</span>
+              </div>
+              <div className="admin-kpi-card">
+                <span className="admin-kpi-card__label">Monthly Active Readers (MAU)</span>
+                <span className="admin-kpi-card__value">{stats.monthlyActiveReaders ?? 0}</span>
+                <span className="admin-kpi-card__hint">Rolling 30-day unique readers</span>
+              </div>
+              <div className="admin-kpi-card">
+                <span className="admin-kpi-card__label">New Registrations</span>
+                <span className="admin-kpi-card__value">{stats.newRegistrationsCount ?? 0}</span>
+                <span className="admin-kpi-card__hint">Selected date window</span>
+              </div>
+              <div className="admin-kpi-card">
+                <span className="admin-kpi-card__label">Returning Readers</span>
+                <span className="admin-kpi-card__value">{stats.returningReadersCount ?? 0}</span>
+                <span className="admin-kpi-card__hint">Multi-day / repeat reading sessions</span>
+              </div>
+              <div className="admin-kpi-card">
+                <span className="admin-kpi-card__label">Avg Reading Duration</span>
+                <span className="admin-kpi-card__value">
+                  {formatDuration(stats.avgReadingDurationSeconds)}
+                </span>
+                <span className="admin-kpi-card__hint">Per-reader active session duration</span>
+              </div>
+              <div className="admin-kpi-card">
+                <span className="admin-kpi-card__label">Guest → Registration Rate</span>
+                <span className="admin-kpi-card__value">{stats.guestToRegistrationRatePct ?? 0}%</span>
+                <span className="admin-kpi-card__hint">
+                  Sign-ups recorded: {stats.guestRegistrationsCount ?? stats.newRegistrationsCount ?? 0}
+                </span>
+              </div>
+            </div>
+
+            <div className="admin-two-col" style={{ marginTop: '14px' }}>
+              <HorizontalMetricBars
+                title="Most Popular Stories (Unique Readers & Views)"
+                items={(data.popularStories || data.readingAnalytics || []).map((r) => ({
+                  id: r.bookId,
+                  label: ('title' in r && r.title ? r.title : booksTitleMap.get(r.bookId)) || r.bookId,
+                  value: ('uniqueReaders' in r ? r.uniqueReaders : r.activeReaders) || 0,
+                  displayValue: `${('uniqueReaders' in r ? r.uniqueReaders : r.activeReaders) || 0} reader(s) · ${r.completionRatePct ?? 0}% done · avg ${formatDuration(r.avgDurationSeconds)}`,
+                  accent: '#D58728',
+                }))}
+                emptyMessage="No story reads recorded yet."
+              />
+
+              <div className="admin-chart-card">
+                <div className="admin-chart-head">
+                  <h3>Page-Wise Reader Drop-Off</h3>
+                  {(data.readingAnalytics || []).length > 0 && (
+                    <select
+                      aria-label="Select book for page drop-off"
+                      value={dropBookStats?.bookId || selectedDropBook}
+                      onChange={(e) => setSelectedDropBook(e.target.value)}
+                      style={{
+                        padding: '4px 8px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--adm-border)',
+                        background: 'var(--adm-card)',
+                        color: 'var(--adm-ink)',
+                      }}
+                    >
+                      {(data.readingAnalytics || []).map((r) => (
+                        <option key={r.bookId} value={r.bookId}>
+                          {r.title || booksTitleMap.get(r.bookId) || r.bookId}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                {!dropBookStats ||
+                !dropBookStats.pageDropOff ||
+                dropBookStats.activeReaders === 0 ? (
+                  <p className="admin-page-sub">
+                    No reader drop-off data recorded for this title yet.
+                  </p>
+                ) : (
+                  <div style={{ display: 'grid', gap: '5px', maxHeight: '240px', overflowY: 'auto' }}>
+                    {dropBookStats.pageDropOff.map((pt) => (
+                      <div
+                        key={pt.pageNumber}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '48px minmax(0, 1fr) 74px',
+                          alignItems: 'center',
+                          gap: '8px',
+                          fontSize: '0.78rem',
+                        }}
+                      >
+                        <span>p.{pt.pageNumber}</span>
+                        <div
+                          style={{
+                            height: '8px',
+                            borderRadius: '999px',
+                            background: 'rgba(185, 154, 118, 0.25)',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${Math.max(pt.readersReached > 0 ? 4 : 0, pt.retentionPct)}%`,
+                              height: '100%',
+                              borderRadius: '999px',
+                              background: pt.pageNumber <= 3 ? '#D58728' : '#4F6E2A',
+                            }}
+                          />
+                        </div>
+                        <strong style={{ textAlign: 'right' }}>
+                          {pt.readersReached} ({pt.retentionPct}%)
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 
