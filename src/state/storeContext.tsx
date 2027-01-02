@@ -363,12 +363,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const work = (async () => {
         try {
           await ensureUserProfileDoc(firebase.db, user).catch(() => {});
+          let serverLibrarySlugs: string[] = [];
           if (syncServer) {
             const token = await user.getIdToken().catch(() => null);
             if (token) {
-              const syncRes = await apiSyncSession(token).catch(() => ({ ok: false, isNewUser: false }));
-              if (syncRes.ok && syncRes.isNewUser) {
-                trackStoreAnalytics('guest_registration', 'global');
+              const syncRes = await apiSyncSession(token).catch(() => ({
+                ok: false,
+                isNewUser: false,
+                librarySlugs: [] as string[],
+              }));
+              if (syncRes.ok) {
+                if (Array.isArray(syncRes.librarySlugs)) {
+                  serverLibrarySlugs = syncRes.librarySlugs;
+                }
+                if (syncRes.isNewUser) {
+                  trackStoreAnalytics('guest_registration', 'global');
+                }
               }
             }
           }
@@ -382,10 +392,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             showToast('Your account has been disabled.');
             return;
           }
+          const mergedLibrarySlugs = Array.from(
+            new Set([...(snapshot.librarySlugs ?? []), ...serverLibrarySlugs]),
+          );
           setProfile(snapshot.profile);
           setOrders(snapshot.orders);
           setEntitlements(snapshot.entitlements);
-          setLibrarySlugs(snapshot.librarySlugs ?? []);
+          setLibrarySlugs(mergedLibrarySlugs);
           setWishlistSlugs(snapshot.wishlistSlugs);
           setProgressByBook(snapshot.progressByBook);
           setBookmarksByBook(snapshot.bookmarksByBook);

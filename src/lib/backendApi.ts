@@ -621,8 +621,16 @@ export async function fetchUserAccountSnapshot(
   };
 }
 
-export async function apiSyncSession(idToken: string): Promise<{ ok: boolean; isNewUser?: boolean }> {
-  const res = await fetchJsonSafe<{ ok: true; isNewUser?: boolean }>('/api/auth/session', {
+export async function apiSyncSession(idToken: string): Promise<{
+  ok: boolean;
+  isNewUser?: boolean;
+  librarySlugs?: string[];
+}> {
+  const res = await fetchJsonSafe<{
+    ok: true;
+    isNewUser?: boolean;
+    librarySlugs?: string[];
+  }>('/api/auth/session', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${idToken}`,
@@ -630,7 +638,13 @@ export async function apiSyncSession(idToken: string): Promise<{ ok: boolean; is
     },
     body: '{}',
   });
-  return res.ok ? { ok: true, isNewUser: Boolean(res.isNewUser) } : { ok: false };
+  return res.ok
+    ? {
+        ok: true,
+        isNewUser: Boolean(res.isNewUser),
+        librarySlugs: Array.isArray(res.librarySlugs) ? res.librarySlugs : [],
+      }
+    : { ok: false };
 }
 
 export async function apiAddBookToLibrary(

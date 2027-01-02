@@ -76,10 +76,16 @@ export async function POST(request: Request): Promise<Response> {
     }
   });
 
+  const libSnap = await userRef.collection('library').get().catch(() => null);
+  const librarySlugs = libSnap
+    ? libSnap.docs.map((d) => String(d.data()?.bookSlug || d.id))
+    : [];
+
   return jsonNoStore(
     {
       ok: true,
       isNewUser,
+      librarySlugs,
       user: {
         uid: ctx.uid,
         email: ctx.email,
